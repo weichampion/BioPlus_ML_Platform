@@ -1,0 +1,17 @@
+[project]
+name = "biopulse-tasks"
+version = "0.1.0"
+description = "TaskSpec + 插件协议 + 内置任务插件（OCSR / 图像分类）（SPEC §3）"
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.6", "pyyaml>=6.0", "numpy>=1.26", "biopulse-chem-ops"]
+
+[project.entry-points."biopulse.tasks"]
+ocsr = "biopulse_tasks.plugins.ocsr:plugin"
+image_classification = "biopulse_tasks.plugins.classification:plugin"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

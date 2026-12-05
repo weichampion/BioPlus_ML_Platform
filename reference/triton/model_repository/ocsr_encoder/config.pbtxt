@@ -1,0 +1,50 @@
+# ocsr_encoder —— 分子图结构编码（TensorRT, sm_75）
+# 输入: 384x384 RGB, 输出: 12x12 patch 特征 + 全局池化向量
+name: "ocsr_encoder"
+platform: "tensorrt_plan"
+max_batch_size: 16
+
+input [
+  {
+    name: "image"
+    data_type: TYPE_FP16
+    dims: [ 3, 384, 384 ]
+  }
+]
+
+output [
+  { name: "features" data_type: TYPE_FP16 dims: [ 144, 1024 ] },   # 12*12, d=1024
+  { name: "pooled"   data_type: TYPE_FP16 dims: [ 1024 ] }
+]
+
+# encoder 是纯卷积/attention，批量收益明显；2ms 队列延迟换吞吐
+dynamic_batching {
+  max_queue_delay_microseconds: 2000
+  priority_levels: 2
+  default_priority_level: 1
+  priority_queue_policy {
+    key: 0
+    value: {
+      timeout_action: REJECT
+      default_timeout_microseconds: 8000
+      max_queue_size: 64
+    }
+  }
+  priority_queue_policy {
+    key: 1
+    value: { timeout_action: REJECT max_queue_size: 128 }
+  }
+}
+
+instance_group [
+  { count: 1 kind: KIND_GPU }
+]
+
+optimization {
+  input_pinned_memory  { enable: true }
+  output_pinned_memory { enable: true }
+  cuda { graphs: true }          # 固定 shape bucket 下收益稳定；Triton 24.x 支持
+}
+
+# 必须允许 stable + canary + previous 共存；specific 会把新版本挡在外面
+version_policy: { latest { num_versions: 3 } }

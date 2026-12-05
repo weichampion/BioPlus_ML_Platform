@@ -1,0 +1,45 @@
+# 可被 Kueue 排队/抢占的训练工作负载（docs/04 §3/§4）
+apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: ocsr-train
+  namespace: bp-training-ocsr
+  labels:
+    biopulse.ai/tenant: team-ocsr
+    biopulse.ai/project: ocsr-v2
+    biopulse.ai/workload: training
+    kueue.x-k8s.io/queue-name: lq-ocsr
+  annotations:
+    biopulse.ai/checkpoint: "true"
+spec:
+  failurePolicy:
+    maxRestarts: 5
+  replicatedJobs:
+    - name: trainer
+      replicas: 1
+      template:
+        spec:
+          backoffLimit: 3
+          activeDeadlineSeconds: 43200        # 12h 上限
+          template:
+            metadata:
+              labels:
+                biopulse.ai/tenant: team-ocsr
+                biopulse.ai/workload: training
+            spec:
+              priorityClassName: training-full
+              terminationGracePeriodSeconds: 120
+              nodeSelector: {gpu-model: rtx-3090}
+              tolerations:
+                - {key: dedicated, operator: Equal, value: training, effect: NoSchedule}
+              containers:
+                - name: trainer
+                  image: harbor.local/biopulse/ocsr-trainer:1.4.0
+                  command: ["python", "-m", "biopulse.train.ocsr"]
+                  args: ["--config", "configs/train/ocsr_swinb_384.yaml", "--resume", "auto"]
+                  resources:
+                    requests: {cpu: "8", memory: 24Gi, nvidia.com/gpu: "1"}
+                    limits:   {cpu: "12", memory: 28Gi, nvidia.com/gpu: "1"}
+                  env:
+                    - {name: CHECKPOINT_URI, value: "s3://biopulse/checkpoints"}
+                    - {name: LEASE_GPU, value: "3090"}

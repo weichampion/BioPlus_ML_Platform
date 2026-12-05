@@ -1,0 +1,14 @@
+# 训练镜像（train_to_serve 的 KubernetesPodOperator 使用）：CUDA + PyTorch + timm + ONNX
+#   docker build -f deploy/docker/Dockerfile.trainer -t harbor.local/biopulse/trainer:0.1.0 .
+FROM pytorch/pytorch:2.3.1-cuda12.1-cudnn8-runtime
+RUN pip install --no-cache-dir "timm>=1.0" onnx "onnxruntime-gpu>=1.18" "mlflow-skinny>=2.12"
+COPY packages/ /src/packages/
+COPY ml/ /src/ml/
+COPY deploy/triton/ /src/deploy/triton/
+COPY tasks/ /etc/biopulse/tasks/
+RUN pip install --no-cache-dir /src/packages/biopulse-core[postgres,s3] /src/packages/biopulse-chem-ops[chem] \
+      /src/packages/biopulse-tasks /src/ml
+ENV TASKSPEC_DIR=/etc/biopulse/tasks PYTHONUNBUFFERED=1
+RUN useradd --uid 1000 -m trainer
+USER 1000
+ENTRYPOINT []

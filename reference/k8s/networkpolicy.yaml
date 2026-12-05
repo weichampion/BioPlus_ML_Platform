@@ -1,0 +1,61 @@
+# 默认拒绝 + 最小放行（spec §12.3）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: bp-online
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ocsr-api
+  namespace: bp-online
+spec:
+  podSelector:
+    matchLabels: { app: ocsr-api }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
+      ports: [{ protocol: TCP, port: 8080 }]
+  egress:
+    - to:
+        - podSelector: { matchLabels: { app: triton-ocsr } }
+      ports: [{ protocol: TCP, port: 8001 }]
+    - to:
+        - podSelector: { matchLabels: { app: redis } }
+      ports: [{ protocol: TCP, port: 6379 }]
+    - to:
+        - podSelector: { matchLabels: { app: postgres } }
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: bp-observability } }
+      ports: [{ protocol: TCP, port: 4317 }]   # OTel Collector
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: triton-ingress
+  namespace: bp-online
+spec:
+  podSelector:
+    matchLabels: { app: triton-ocsr }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: ocsr-api } }
+        - podSelector: { matchLabels: { app: ocsr-job-worker } }
+      ports:
+        - { protocol: TCP, port: 8000 }
+        - { protocol: TCP, port: 8001 }
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: bp-observability } }
+      ports:
+        - { protocol: TCP, port: 8002 }   # 仅 Prometheus 抓取

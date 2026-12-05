@@ -1,0 +1,150 @@
+# 由 SPEC §11.1 生成：每个 namespace 一份 ResourceQuota + LimitRange（FR-TEN-01）
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: quota, namespace: bp-online}
+spec:
+  hard:
+    requests.cpu: "8"
+    requests.memory: 24Gi
+    limits.cpu: "12"
+    limits.memory: 36Gi
+    requests.nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: defaults, namespace: bp-online}
+spec:
+  limits:
+    - type: Container
+      default: {cpu: "1", memory: 2Gi}
+      defaultRequest: {cpu: 250m, memory: 512Mi}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: quota, namespace: bp-orchestration}
+spec:
+  hard:
+    requests.cpu: "16"
+    requests.memory: 32Gi
+    limits.cpu: "24"
+    limits.memory: 48Gi
+    requests.nvidia.com/gpu: "0"
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: defaults, namespace: bp-orchestration}
+spec:
+  limits:
+    - type: Container
+      default: {cpu: "1", memory: 2Gi}
+      defaultRequest: {cpu: 250m, memory: 512Mi}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: quota, namespace: bp-data}
+spec:
+  hard:
+    requests.cpu: "24"
+    requests.memory: 64Gi
+    limits.cpu: "36"
+    limits.memory: 96Gi
+    requests.nvidia.com/gpu: "0"
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: defaults, namespace: bp-data}
+spec:
+  limits:
+    - type: Container
+      default: {cpu: "1", memory: 2Gi}
+      defaultRequest: {cpu: 250m, memory: 512Mi}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: quota, namespace: bp-training-ocsr}
+spec:
+  hard:
+    requests.cpu: "24"
+    requests.memory: 64Gi
+    limits.cpu: "36"
+    limits.memory: 96Gi
+    requests.nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: defaults, namespace: bp-training-ocsr}
+spec:
+  limits:
+    - type: Container
+      default: {cpu: "1", memory: 2Gi}
+      defaultRequest: {cpu: 250m, memory: 512Mi}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: quota, namespace: bp-training-path}
+spec:
+  hard:
+    requests.cpu: "16"
+    requests.memory: 48Gi
+    limits.cpu: "24"
+    limits.memory: 72Gi
+    requests.nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: defaults, namespace: bp-training-path}
+spec:
+  limits:
+    - type: Container
+      default: {cpu: "1", memory: 2Gi}
+      defaultRequest: {cpu: 250m, memory: 512Mi}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: quota, namespace: bp-dev}
+spec:
+  hard:
+    requests.cpu: "8"
+    requests.memory: 16Gi
+    limits.cpu: "12"
+    limits.memory: 24Gi
+    requests.nvidia.com/gpu: "0"
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: defaults, namespace: bp-dev}
+spec:
+  limits:
+    - type: Container
+      default: {cpu: "1", memory: 2Gi}
+      defaultRequest: {cpu: 250m, memory: 512Mi}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: quota, namespace: bp-observability}
+spec:
+  hard:
+    requests.cpu: "8"
+    requests.memory: 24Gi
+    limits.cpu: "12"
+    limits.memory: 36Gi
+    requests.nvidia.com/gpu: "0"
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: defaults, namespace: bp-observability}
+spec:
+  limits:
+    - type: Container
+      default: {cpu: "1", memory: 2Gi}
+      defaultRequest: {cpu: 250m, memory: 512Mi}
+---
+# bp-dev：HAMi 切片配额 12Gi / 60%（SPEC §11.1；FR-TEN-03/04：不超卖，仅 dev/离线）
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: hami-slices, namespace: bp-dev}
+spec:
+  hard:
+    requests.nvidia.com/gpumem: "12288"
+    requests.nvidia.com/gpucores: "60"

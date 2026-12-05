@@ -1,0 +1,14 @@
+# Spark driver/executor 镜像（build_dataset 作业）：官方 Spark + BioPulse 管线包
+#   docker build -f deploy/docker/Dockerfile.spark -t harbor.local/biopulse/spark:0.1.0 .
+# Iceberg（ADR-03）：运行时加 --packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,
+#   以及 spark.sql.catalog.<name>=org.apache.iceberg.spark.SparkCatalog 等配置（见 build_dataset DAG 文档）。
+FROM apache/spark:3.5.3-python3
+USER root
+COPY packages/ /src/packages/
+COPY pipelines/ /src/pipelines/
+COPY tasks/ /etc/biopulse/tasks/
+RUN pip install --no-cache-dir /src/packages/biopulse-core[postgres,s3] /src/packages/biopulse-chem-ops[chem] \
+      /src/packages/biopulse-tasks /src/pipelines \
+ && mkdir -p /opt/biopulse/pipelines && cp -r /src/pipelines/spark /opt/biopulse/pipelines/spark
+ENV TASKSPEC_DIR=/etc/biopulse/tasks
+USER spark

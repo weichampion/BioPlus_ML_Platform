@@ -1,0 +1,13 @@
+name: "hello_add"
+platform: "onnxruntime"
+max_batch_size: 0
+
+input [
+  { name: "a" data_type: TYPE_FP32 dims: [ 4 ] },
+  { name: "b" data_type: TYPE_FP32 dims: [ 4 ] }
+]
+output [
+  { name: "c" data_type: TYPE_FP32 dims: [ 4 ] }
+]
+
+instance_group [ { count: 1 kind: KIND_GPU } ]

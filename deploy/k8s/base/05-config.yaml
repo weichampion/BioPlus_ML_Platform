@@ -1,0 +1,81 @@
+# 公共非敏感配置；敏感值放 biopulse-secrets（PG_DSN/INTERNAL_TOKEN/MINIO_*/OIDC_*/WORKER_API_KEY/AIRFLOW_*），
+# 生产用 Sealed Secrets / External Secrets 管理（SPEC §14.3）
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: biopulse-config, namespace: bp-online}
+data:
+  REDIS_URL: redis://redis.bp-online:6379/0
+  EVENT_BUS: kafka
+  KAFKA_BOOTSTRAP: redpanda.bp-data:9092
+  OBJECT_STORE: s3
+  MINIO_ENDPOINT: http://minio.bp-data:9000
+  AUTH_MODE: oidc
+  OIDC_AUDIENCE: biopulse-api
+  RELEASE_CONTROLLER_URL: http://release-controller.bp-orchestration:8090
+  AIRFLOW_URL: http://airflow-webserver.bp-orchestration:8080
+  TASKSPEC_DIR: /etc/biopulse/tasks
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: biopulse-config, namespace: bp-orchestration}
+data:
+  REDIS_URL: redis://redis.bp-online:6379/0
+  EVENT_BUS: kafka
+  KAFKA_BOOTSTRAP: redpanda.bp-data:9092
+  OBJECT_STORE: s3
+  MINIO_ENDPOINT: http://minio.bp-data:9000
+  AUTH_MODE: oidc
+  OIDC_AUDIENCE: biopulse-api
+  RELEASE_CONTROLLER_URL: http://release-controller.bp-orchestration:8090
+  AIRFLOW_URL: http://airflow-webserver.bp-orchestration:8080
+  TASKSPEC_DIR: /etc/biopulse/tasks
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: biopulse-config, namespace: bp-data}
+data:
+  REDIS_URL: redis://redis.bp-online:6379/0
+  EVENT_BUS: kafka
+  KAFKA_BOOTSTRAP: redpanda.bp-data:9092
+  OBJECT_STORE: s3
+  MINIO_ENDPOINT: http://minio.bp-data:9000
+  AUTH_MODE: oidc
+  OIDC_AUDIENCE: biopulse-api
+  RELEASE_CONTROLLER_URL: http://release-controller.bp-orchestration:8090
+  AIRFLOW_URL: http://airflow-webserver.bp-orchestration:8080
+  TASKSPEC_DIR: /etc/biopulse/tasks
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: biopulse-config, namespace: bp-training-ocsr}
+data:
+  REDIS_URL: redis://redis.bp-online:6379/0
+  EVENT_BUS: kafka
+  KAFKA_BOOTSTRAP: redpanda.bp-data:9092
+  OBJECT_STORE: s3
+  MINIO_ENDPOINT: http://minio.bp-data:9000
+  AUTH_MODE: oidc
+  OIDC_AUDIENCE: biopulse-api
+  RELEASE_CONTROLLER_URL: http://release-controller.bp-orchestration:8090
+  AIRFLOW_URL: http://airflow-webserver.bp-orchestration:8080
+  TASKSPEC_DIR: /etc/biopulse/tasks
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: biopulse-config, namespace: bp-training-path}
+data:
+  REDIS_URL: redis://redis.bp-online:6379/0
+  EVENT_BUS: kafka
+  KAFKA_BOOTSTRAP: redpanda.bp-data:9092
+  OBJECT_STORE: s3
+  MINIO_ENDPOINT: http://minio.bp-data:9000
+  AUTH_MODE: oidc
+  OIDC_AUDIENCE: biopulse-api
+  RELEASE_CONTROLLER_URL: http://release-controller.bp-orchestration:8090
+  AIRFLOW_URL: http://airflow-webserver.bp-orchestration:8080
+  TASKSPEC_DIR: /etc/biopulse/tasks

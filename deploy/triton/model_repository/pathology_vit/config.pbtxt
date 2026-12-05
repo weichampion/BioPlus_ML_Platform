@@ -1,0 +1,23 @@
+# pathology_vit —— 病理图像分类（低优先/夜间；SPEC §10.2 / §10.6：与 OCSR 共享 Triton 但独立 priority/instance）
+name: "pathology_vit"
+platform: "onnxruntime_onnx"
+max_batch_size: 32
+input [ { name: "image" data_type: TYPE_FP16 dims: [ 3, 224, 224 ] } ]
+output [ { name: "logits" data_type: TYPE_FP32 dims: [ 4 ] } ]
+dynamic_batching {
+  max_queue_delay_microseconds: 5000
+  # FR-SERVE-04：priority 1 = 交互（最高），2 = 批处理；低优队列满直接 REJECT，不无限排队
+  priority_levels: 2
+  default_priority_level: 2
+  priority_queue_policy {
+    key: 1
+    value: { timeout_action: REJECT default_timeout_microseconds: 50000 max_queue_size: 64 }
+  }
+  priority_queue_policy {
+    key: 2
+    value: { timeout_action: REJECT default_timeout_microseconds: 500000 max_queue_size: 256 }
+  }
+}
+instance_group [ { count: 1 kind: KIND_GPU } ]
+# stable + canary + previous 共存（SPEC §9.5）；不能用 specific
+version_policy: { latest { num_versions: 3 } }

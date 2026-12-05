@@ -1,0 +1,131 @@
+# 准入策略（docs/04 §6.2）：把"规矩"变成机器执行，而不是文档
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata: {name: bp-require-tenant-label}
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: require-tenant
+      match:
+        any:
+          - resources: {kinds: [Pod, Job, JobSet]}
+      validate:
+        message: "label biopulse.ai/tenant is required"
+        pattern:
+          metadata:
+            labels:
+              biopulse.ai/tenant: "?*"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata: {name: bp-require-resources}
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: require-limits
+      match:
+        any:
+          - resources: {kinds: [Pod]}
+      validate:
+        message: "containers must set resources.limits.cpu/memory"
+        pattern:
+          spec:
+            containers:
+              - resources:
+                  limits:
+                    cpu: "?*"
+                    memory: "?*"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata: {name: bp-block-gpu-in-online}
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: only-triton-api
+      match:
+        any:
+          - resources: {kinds: [Pod], namespaces: [bp-online]}
+      preconditions:
+        any:
+          - key: "{{ request.object.spec.containers[?resources.limits.\"nvidia.com/gpu\"] | length(@) }}"
+            operator: GreaterThan
+            value: 0
+      validate:
+        message: "only triton-ocsr / ocsr-api may request GPU in bp-online"
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.metadata.labels.app || '' }}"
+                operator: NotIn
+                value: [triton-ocsr, ocsr-api]
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata: {name: bp-require-checkpoint}
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: training-must-checkpoint
+      match:
+        any:
+          - resources: {kinds: [Pod, Job, JobSet]}
+      preconditions:
+        any:
+          - key: "{{ request.object.spec.priorityClassName || '' }}"
+            operator: In
+            value: [training-full, training-hpo]
+      validate:
+        message: "training-full/hpo must set annotation biopulse.ai/checkpoint=true"
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.metadata.annotations.\"biopulse.ai/checkpoint\" || '' }}"
+                operator: NotEquals
+                value: "true"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata: {name: bp-block-hostpath}
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: deny-hostpath
+      match:
+        any:
+          - resources: {kinds: [Pod]}
+      validate:
+        message: "hostPath volumes are not allowed; use PVC/object storage"
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.volumes[?hostPath] | length(@) }}"
+                operator: GreaterThan
+                value: 0
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata: {name: bp-gpu-requires-priority}
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: gpu-job-priority
+      match:
+        any:
+          - resources: {kinds: [Pod]}
+      preconditions:
+        any:
+          - key: "{{ request.object.spec.containers[?resources.limits.\"nvidia.com/gpu\"] | length(@) }}"
+            operator: GreaterThan
+            value: 0
+      validate:
+        message: "GPU pods must set priorityClassName"
+        pattern:
+          spec:
+            priorityClassName: "?*"

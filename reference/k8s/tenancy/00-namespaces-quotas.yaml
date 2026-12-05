@@ -1,0 +1,98 @@
+# 多租户基础：命名空间 + 配额 + 默认 limit（docs/04 §1/§2）
+# 现状 2 卡：团队配额是"上限"，真正的互斥由 GPU Lease 控制（见 tools/gpu_lease.py）
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bp-training-ocsr
+  labels:
+    biopulse.ai/tenant: team-ocsr
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bp-training-path
+  labels:
+    biopulse.ai/tenant: team-path
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bp-dev
+  labels:
+    biopulse.ai/tenant: shared-dev
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: team-ocsr-quota, namespace: bp-training-ocsr}
+spec:
+  hard:
+    requests.cpu: "24"
+    requests.memory: 64Gi
+    limits.cpu: "32"
+    limits.memory: 96Gi
+    requests.ephemeral-storage: 100Gi
+    limits.ephemeral-storage: 200Gi
+    persistentvolumeclaims: "4"
+    count/jobs.batch: "20"
+    nvidia.com/gpu: "1"              # 3090 整卡；实际互斥由 lease 保证
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: team-ocsr-limits, namespace: bp-training-ocsr}
+spec:
+  limits:
+    - type: Container
+      default: {cpu: "2", memory: 8Gi, ephemeral-storage: 20Gi}
+      defaultRequest: {cpu: "500m", memory: 2Gi, ephemeral-storage: 5Gi}
+      max: {cpu: "16", memory: 48Gi}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: team-path-quota, namespace: bp-training-path}
+spec:
+  hard:
+    requests.cpu: "16"
+    requests.memory: 48Gi
+    limits.cpu: "24"
+    limits.memory: 64Gi
+    requests.ephemeral-storage: 80Gi
+    persistentvolumeclaims: "3"
+    count/jobs.batch: "10"
+    nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: team-path-limits, namespace: bp-training-path}
+spec:
+  limits:
+    - type: Container
+      default: {cpu: "2", memory: 8Gi, ephemeral-storage: 20Gi}
+      defaultRequest: {cpu: "500m", memory: 2Gi, ephemeral-storage: 5Gi}
+      max: {cpu: "12", memory: 48Gi}
+---
+# 共享调试空间：默认不给整卡，只给 HAMi 切片（gpumem 单位 MiB）
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: dev-quota, namespace: bp-dev}
+spec:
+  hard:
+    requests.cpu: "8"
+    requests.memory: 16Gi
+    limits.cpu: "12"
+    limits.memory: 24Gi
+    nvidia.com/gpumem: "12288"
+    nvidia.com/gpucores: "60"
+    count/pods: "20"
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: dev-limits, namespace: bp-dev}
+spec:
+  limits:
+    - type: Container
+      default: {cpu: "1", memory: 4Gi}
+      defaultRequest: {cpu: "250m", memory: 1Gi}
+      max: {cpu: "4", memory: 16Gi, nvidia.com/gpumem: 6144, nvidia.com/gpucores: 30}

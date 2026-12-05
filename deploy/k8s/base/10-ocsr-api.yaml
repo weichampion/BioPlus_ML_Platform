@@ -1,0 +1,63 @@
+# ocsr-api：无状态（FR-API-04），2–6 副本（SPEC §2.3）
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: ocsr-api, namespace: bp-online}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ocsr-api
+  namespace: bp-online
+  labels: {app: ocsr-api, biopulse.ai/tenant: platform, biopulse.ai/project: serving, biopulse.ai/workload: api}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: ocsr-api}}
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  template:
+    metadata:
+      labels: {app: ocsr-api, biopulse.ai/tenant: platform, biopulse.ai/project: serving,
+               biopulse.ai/run-id: static, biopulse.ai/workload: api}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080", prometheus.io/path: /metrics}
+    spec:
+      serviceAccountName: ocsr-api
+      priorityClassName: online-critical
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: api
+          image: harbor.local/biopulse/platform:0.1.0
+          args: ["ocsr-api"]
+          ports: [{name: http, containerPort: 8080}]
+          envFrom: [{configMapRef: {name: biopulse-config}}, {secretRef: {name: biopulse-secrets}}]
+          env:
+            - {name: MOCK_INFERENCE, value: "0"}
+            - {name: TRITON_URL, value: "triton-ocsr.bp-online:8001"}
+          resources:
+            requests: {cpu: "1", memory: 1Gi}
+            limits: {cpu: "2", memory: 2Gi}
+          readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 10, periodSeconds: 10}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
+                            capabilities: {drop: ["ALL"]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {sizeLimit: 2Gi}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ocsr-api, namespace: bp-online}
+spec:
+  selector: {app: ocsr-api}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: ocsr-api, namespace: bp-online}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: ocsr-api}
+  minReplicas: 2
+  maxReplicas: 6
+  metrics: [{type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 65}}}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: ocsr-api, namespace: bp-online}
+spec: {minAvailable: 1, selector: {matchLabels: {app: ocsr-api}}}

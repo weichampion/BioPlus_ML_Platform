@@ -1,0 +1,23 @@
+[project]
+name = "biopulse-core"
+version = "0.1.0"
+description = "BioPulse 平台共享基础：配置、数据库表、事件总线、对象存储、GPU Lease、错误码"
+requires-python = ">=3.11"
+dependencies = [
+  "sqlalchemy>=2.0",
+  "redis>=5.0",
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.1"]
+kafka = ["kafka-python>=2.0.3"]
+s3 = ["boto3>=1.34"]
+dev = ["fakeredis[lua]>=2.20", "pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,27 @@
+# ocsr_encoder —— crop 级图像编码（ONNX Runtime CUDA；TRT 模式改 platform: tensorrt_plan，见 SPEC §9.6）
+name: "ocsr_encoder"
+platform: "onnxruntime_onnx"
+max_batch_size: 16
+input [ { name: "image" data_type: TYPE_FP16 dims: [ 3, 384, 384 ] } ]
+output [ { name: "features" data_type: TYPE_FP16 dims: [ 144, 1024 ] } ]
+optimization {
+  input_pinned_memory { enable: true }
+  output_pinned_memory { enable: true }
+}
+dynamic_batching {
+  max_queue_delay_microseconds: 2000
+  # FR-SERVE-04：priority 1 = 交互（最高），2 = 批处理；低优队列满直接 REJECT，不无限排队
+  priority_levels: 2
+  default_priority_level: 2
+  priority_queue_policy {
+    key: 1
+    value: { timeout_action: REJECT default_timeout_microseconds: 20000 max_queue_size: 64 }
+  }
+  priority_queue_policy {
+    key: 2
+    value: { timeout_action: REJECT default_timeout_microseconds: 200000 max_queue_size: 128 }
+  }
+}
+instance_group [ { count: 1 kind: KIND_GPU } ]
+# stable + canary + previous 共存（SPEC §9.5）；不能用 specific
+version_policy: { latest { num_versions: 3 } }

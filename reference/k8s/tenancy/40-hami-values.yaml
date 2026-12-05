@@ -1,0 +1,17 @@
+# HAMi 离线切片配置（docs/04 §2.2）
+# 仅用于 bp-dev / 离线批 / HPO；在线 Triton 必须整卡独占。
+# 注意：chart 的 values key 以实际 HAMi 版本为准，这里是配置意图。
+devicePlugin:
+  enabled: true
+  deviceSplitCount: 10          # 单卡最多切 10 份
+  deviceMemoryScaling: 1.0      # 禁止显存超卖
+  deviceCoreScaling: 1.0
+  resources:
+    nvidia.com/gpu: {}
+scheduler:
+  enabled: true
+  defaultMem: 0                 # 必须显式声明 gpumem，避免默认吃满
+  defaultCores: 0
+  # 只调度带 HAMi 资源的 Pod；普通整卡请求仍走默认调度器
+  schedulerName: hami-scheduler
+# 关键：不要与 MPS 同节点启用；不要给 bp-online 开 HAMi

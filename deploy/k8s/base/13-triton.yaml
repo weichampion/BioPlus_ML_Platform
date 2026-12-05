@@ -1,0 +1,60 @@
+# Triton（SPEC §9.5 / §10.2）：整卡独占 2080 Ti（ADR-05），共享可写 PVC 热加载，explicit 模型控制
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: model-registry, namespace: bp-online}
+spec: {accessModes: [ReadWriteOnce], storageClassName: local-path, resources: {requests: {storage: 50Gi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: triton-ocsr
+  namespace: bp-online
+  labels: {app: triton-ocsr, biopulse.ai/tenant: platform, biopulse.ai/project: serving, biopulse.ai/workload: triton}
+spec:
+  replicas: 1                       # 单卡：固定 1 副本
+  strategy: {type: Recreate}        # 不允许两个 Triton 同时占卡
+  selector: {matchLabels: {app: triton-ocsr}}
+  template:
+    metadata:
+      labels: {app: triton-ocsr, biopulse.ai/tenant: platform, biopulse.ai/project: serving,
+               biopulse.ai/run-id: static, biopulse.ai/workload: triton}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8002"}
+    spec:
+      nodeSelector: {gpu-model: rtx-2080ti}
+      tolerations: [{key: dedicated, operator: Equal, value: inference, effect: NoSchedule}]   # FR-TEN-05
+      priorityClassName: online-critical
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000}
+      initContainers:
+        - name: seed-config          # 只在仓库为空时灌种子（SPEC §9.5 第 6 条），绝不覆盖已有版本
+          image: harbor.local/biopulse/triton-seed:0.1.0      # 内含 deploy/triton/model_repository
+          command: ["/bin/sh", "-c", "for m in /seed/*; do n=$(basename $m); [ -f /models/$n/config.pbtxt ] || cp -r $m /models/; done"]
+          resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          volumeMounts: [{name: model-registry, mountPath: /models}]
+      containers:
+        - name: triton
+          image: nvcr.io/nvidia/tritonserver:24.05-py3
+          args: ["tritonserver", "--model-repository=/models", "--model-control-mode=explicit",
+                 "--load-model=ocsr_detector", "--load-model=ocsr_encoder", "--load-model=ocsr_decoder",
+                 "--strict-model-config=true", "--metrics-port=8002",
+                 "--pinned-memory-pool-byte-size=268435456", "--cuda-memory-pool-byte-size=0:536870912"]
+          ports: [{name: http, containerPort: 8000}, {name: grpc, containerPort: 8001}, {name: metrics, containerPort: 8002}]
+          resources:
+            requests: {cpu: "4", memory: 8Gi, nvidia.com/gpu: "1"}
+            limits: {cpu: "8", memory: 16Gi, nvidia.com/gpu: "1"}
+          startupProbe: {httpGet: {path: /v2/health/ready, port: 8000}, periodSeconds: 5, failureThreshold: 18}   # ≤ 90s 冷启动
+          readinessProbe: {httpGet: {path: /v2/health/ready, port: 8000}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /v2/health/live, port: 8000}, periodSeconds: 20}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+          volumeMounts:
+            - {name: model-registry, mountPath: /models}
+            - {name: dshm, mountPath: /dev/shm}
+      volumes:
+        - {name: model-registry, persistentVolumeClaim: {claimName: model-registry}}
+        - {name: dshm, emptyDir: {medium: Memory, sizeLimit: 2Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: triton-ocsr, namespace: bp-online}
+spec:
+  selector: {app: triton-ocsr}
+  ports: [{name: http, port: 8000}, {name: grpc, port: 8001}, {name: metrics, port: 8002}]

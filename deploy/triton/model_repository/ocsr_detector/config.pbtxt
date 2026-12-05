@@ -1,0 +1,26 @@
+# ocsr_detector —— 页面级分子区域检测（SPEC §10.2：ONNX Runtime 默认，TRT 为性能模式）
+# 导出约定：NMS 已内置于 ONNX 图；输出 boxes[N,5] = 归一化 x1,y1,x2,y2,score（与 biopulse_tasks.plugins.ocsr 一致）
+# config.pbtxt 是模型级、不随版本变化（SPEC §9.5）；改签名 = 新 triton_name
+name: "ocsr_detector"
+platform: "onnxruntime_onnx"
+max_batch_size: 8
+input [ { name: "image" data_type: TYPE_FP16 dims: [ 3, 1024, 1024 ] } ]
+output [ { name: "boxes" data_type: TYPE_FP32 dims: [ -1, 5 ] } ]
+optimization { execution_accelerators { gpu_execution_accelerator [ { name: "cuda" } ] } }
+dynamic_batching {
+  max_queue_delay_microseconds: 1000
+  # FR-SERVE-04：priority 1 = 交互（最高），2 = 批处理；低优队列满直接 REJECT，不无限排队
+  priority_levels: 2
+  default_priority_level: 2
+  priority_queue_policy {
+    key: 1
+    value: { timeout_action: REJECT default_timeout_microseconds: 20000 max_queue_size: 32 }
+  }
+  priority_queue_policy {
+    key: 2
+    value: { timeout_action: REJECT default_timeout_microseconds: 200000 max_queue_size: 64 }
+  }
+}
+instance_group [ { count: 1 kind: KIND_GPU } ]
+# stable + canary + previous 共存（SPEC §9.5）；不能用 specific
+version_policy: { latest { num_versions: 3 } }

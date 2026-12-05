@@ -1,0 +1,65 @@
+# 优先级与抢占策略（docs/04 §3）
+# 关键：在线/平台组件 preemptionPolicy=Never，永远不被训练/批任务抢占
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: system-critical}
+value: 1000000
+preemptionPolicy: Never
+globalDefault: false
+description: "CNI/ingress/监控/DCGM 等平台组件，永不被抢占"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: online-critical}
+value: 900000
+preemptionPolicy: Never
+globalDefault: false
+description: "Triton / ocsr-api / Redis，永不被抢占"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: platform}
+value: 100000
+preemptionPolicy: Never
+globalDefault: false
+description: "Airflow/Argo/MLflow/Release Controller/监控；不被业务抢占"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: training-full}
+value: 5000
+preemptionPolicy: PreemptLowerPriority
+globalDefault: false
+description: "全量训练；可抢占 hpo/batch/dev；自身仅被 online/system 抢占"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: training-hpo}
+value: 4000
+preemptionPolicy: PreemptLowerPriority
+globalDefault: false
+description: "HPO/蒸馏；可抢占 batch/dev"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: batch}
+value: 2000
+preemptionPolicy: Never
+globalDefault: false
+description: "Spark/Flink 批处理；可被训练抢占，自身不抢占"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: dev}
+value: 1000
+preemptionPolicy: Never
+globalDefault: false
+description: "Notebook/调试；随时可被抢占"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: backfill}
+value: 0
+preemptionPolicy: Never
+globalDefault: true
+description: "可中断补算；最低优先级"

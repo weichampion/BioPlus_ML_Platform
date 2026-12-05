@@ -1,0 +1,16 @@
+[project]
+name = "biopulse-chem-ops"
+version = "1.4.2"
+description = "训练/在线共用的预处理与化学后处理（SPEC §10.3：同一实现，版本钉死）"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26", "pillow>=10", "pyyaml>=6.0"]
+
+[project.optional-dependencies]
+chem = ["rdkit>=2024.3"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

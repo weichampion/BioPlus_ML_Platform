@@ -1,0 +1,78 @@
+# 由 Release Controller 为每个 release 创建的同步 Job（docs/03 §7.4）
+# 作用：把 MinIO 中的制品原子地落到 Triton 能看到的 /models（共享 PVC），
+#      校验签名与 hash，然后由控制器调用 Triton load API。
+# 注意：这是模板，RELEASE_ID / TRITON_VERSION 由控制器注入。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: model-sync-
+  namespace: bp-online
+  labels:
+    app: model-sync
+    biopulse.ai/release-id: "${RELEASE_ID}"
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 900
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: {app: model-sync}
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/hostname: ubuntu-2080ti
+      tolerations:
+        - {key: dedicated, operator: Equal, value: inference, effect: NoSchedule}
+      priorityClassName: platform
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+      containers:
+        - name: sync
+          image: harbor.local/biopulse/model-sync:1.0
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              DEST=/models
+              TMP="/tmp/${RELEASE_ID}"
+              rm -rf "${TMP}"; mkdir -p "${TMP}"
+
+              mc alias set minio "${MINIO_ENDPOINT}" "${MINIO_ACCESS_KEY}" "${MINIO_SECRET_KEY}"
+              mc mirror --overwrite "minio/biopulse/models/releases/${RELEASE_ID}" "${TMP}"
+
+              cosign verify-blob \
+                --signature "${TMP}/manifest.sig" \
+                --certificate-identity-regexp '.*' \
+                --certificate-oidc-issuer-regexp '.*' \
+                "${TMP}/manifest.yaml"
+
+              python /opt/biopulse/verify_manifest.py "${TMP}"
+
+              # 先写版本目录（不可见），再写 config（仅首次），Triton explicit 模式不会扫描半成品
+              for m in detector encoder; do
+                mkdir -p "${DEST}/ocsr_${m}/${TRITON_VERSION}"
+                cp "${TMP}/${m}/arch/sm_75/model_fp16.plan" \
+                   "${DEST}/ocsr_${m}/${TRITON_VERSION}/model.plan"
+                if [ ! -f "${DEST}/ocsr_${m}/config.pbtxt" ]; then
+                  cp "${TMP}/${m}/config.pbtxt" "${DEST}/ocsr_${m}/config.pbtxt"
+                fi
+              done
+
+              mkdir -p "${DEST}/ocsr_decoder/${TRITON_VERSION}"
+              cp -r "${TMP}/decoder/." "${DEST}/ocsr_decoder/${TRITON_VERSION}/"
+
+              chown -R 1000:1000 "${DEST}"
+              echo "synced ${RELEASE_ID} -> ${DEST} (version ${TRITON_VERSION})"
+          env:
+            - {name: RELEASE_ID, value: "${RELEASE_ID}"}
+            - {name: TRITON_VERSION, value: "${TRITON_VERSION}"}
+            - {name: MINIO_ENDPOINT, value: "http://minio.bp-data:9000"}
+            - {name: MINIO_ACCESS_KEY, valueFrom: {secretKeyRef: {name: minio-creds, key: access-key}}}
+            - {name: MINIO_SECRET_KEY, valueFrom: {secretKeyRef: {name: minio-creds, key: secret-key}}}
+          volumeMounts:
+            - {name: registry, mountPath: /models}
+          resources:
+            requests: {cpu: "500m", memory: 512Mi}
+            limits:   {cpu: "2", memory: 2Gi}
+      volumes:
+        - name: registry
+          persistentVolumeClaim: {claimName: ocsr-model-registry}

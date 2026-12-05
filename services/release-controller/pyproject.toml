@@ -1,0 +1,19 @@
+[project]
+name = "biopulse-release-controller"
+version = "0.1.0"
+description = "发布状态机 + Triton 热加载 + 路由 + 灰度/回滚（SPEC §6.3 / §9）"
+requires-python = ">=3.11"
+dependencies = [
+  "biopulse-core", "biopulse-tasks",
+  "fastapi>=0.110", "uvicorn[standard]>=0.29", "httpx>=0.27", "prometheus-client>=0.20", "pyyaml>=6.0",
+]
+
+[project.scripts]
+release-controller = "release_controller.app:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,64 @@
+# SPEC §14.3：默认 deny，只放行必要流量
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny, namespace: bp-online}
+spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-dns-egress, namespace: bp-online}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: ocsr-api, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: ocsr-api}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+        - podSelector: {matchLabels: {app: job-worker}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-observability}}
+      ports: [{port: 8080}]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: triton-ocsr}}}]
+      ports: [{port: 8001}]
+    - to: [{podSelector: {matchLabels: {app: redis}}}]
+      ports: [{port: 6379}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-data}}}]       # PG/MinIO/Redpanda
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-orchestration}}}]
+      ports: [{port: 8090}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: job-worker, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: job-worker}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: ocsr-api}}}]
+      ports: [{port: 8080}]
+    - to: [{podSelector: {matchLabels: {app: redis}}}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-data}}}]
+    - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]}}]   # 外部 webhook
+      ports: [{port: 443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: triton, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: triton-ocsr}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: ocsr-api}}}]
+      ports: [{port: 8001}]
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-orchestration}}}]   # 仅 controller 调 Repository API
+      ports: [{port: 8000}]
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-observability}}}]
+      ports: [{port: 8002}]

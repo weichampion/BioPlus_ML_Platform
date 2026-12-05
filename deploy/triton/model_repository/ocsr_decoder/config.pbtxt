@@ -1,0 +1,30 @@
+# ocsr_decoder —— 自回归 SMILES 解码（Python backend + KV cache + 跨请求批量 beam，ADR-07 / FR-SERVE-03）
+name: "ocsr_decoder"
+backend: "python"
+max_batch_size: 8
+input [
+  { name: "features" data_type: TYPE_FP16 dims: [ 144, 1024 ] },
+  { name: "beam" data_type: TYPE_INT32 dims: [ 1 ] optional: true }
+]
+output [
+  { name: "tokens" data_type: TYPE_INT32 dims: [ 256 ] },
+  { name: "length" data_type: TYPE_INT32 dims: [ 1 ] },
+  { name: "score"  data_type: TYPE_FP32  dims: [ 1 ] }
+]
+dynamic_batching {
+  max_queue_delay_microseconds: 3000
+  # FR-SERVE-04：priority 1 = 交互（最高），2 = 批处理；低优队列满直接 REJECT，不无限排队
+  priority_levels: 2
+  default_priority_level: 2
+  priority_queue_policy {
+    key: 1
+    value: { timeout_action: REJECT default_timeout_microseconds: 50000 max_queue_size: 64 }
+  }
+  priority_queue_policy {
+    key: 2
+    value: { timeout_action: REJECT default_timeout_microseconds: 500000 max_queue_size: 128 }
+  }
+}
+instance_group [ { count: 1 kind: KIND_GPU } ]
+# stable + canary + previous 共存（SPEC §9.5）；不能用 specific
+version_policy: { latest { num_versions: 3 } }

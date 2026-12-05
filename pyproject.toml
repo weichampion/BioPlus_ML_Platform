@@ -1,0 +1,46 @@
+# Monorepo 开发配置（SPEC §2.6）。
+# 各包/服务有自己的 pyproject.toml 用于构建镜像；本文件只负责本地开发、测试与静态检查。
+[project]
+name = "biopulse-monorepo"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+addopts = "-q --import-mode=importlib"
+pythonpath = [
+  "packages/biopulse-core/src",
+  "packages/biopulse-tasks/src",
+  "packages/biopulse-chem-ops/src",
+  "services/ocsr-api/src",
+  "services/job-worker/src",
+  "services/release-controller/src",
+  "ml/src",
+  "pipelines/src",
+  "services/release-controller/tests",
+  "services/ocsr-api/tests",
+  "services/job-worker/tests",
+]
+testpaths = [
+  "packages/biopulse-core/tests",
+  "packages/biopulse-tasks/tests",
+  "packages/biopulse-chem-ops/tests",
+  "services/ocsr-api/tests",
+  "services/job-worker/tests",
+  "services/release-controller/tests",
+  "ml/tests",
+  "pipelines/tests",
+  "tests",
+]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S"]
+ignore = ["S101", "S603", "S607", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S105", "S106", "S108", "S311"]
+"tests/**" = ["S105", "S106", "S108", "S311"]

@@ -1,0 +1,151 @@
+# 本地全栈（SPEC §16.2 M0："make up 起环境"）。默认 MOCK_INFERENCE=1，不需要 GPU；
+# `docker compose --profile gpu up` 额外启动 Triton（需要 nvidia-container-toolkit）。
+x-svc-env: &svc-env
+  PG_DSN: postgresql://biopulse:biopulse@postgres:5432/biopulse
+  REDIS_URL: redis://redis:6379/0
+  EVENT_BUS: kafka
+  KAFKA_BOOTSTRAP: redpanda:9092
+  OBJECT_STORE: s3
+  MINIO_ENDPOINT: http://minio:9000
+  MINIO_ACCESS_KEY: biopulse
+  MINIO_SECRET_KEY: biopulse-secret
+  MOCK_INFERENCE: ${MOCK_INFERENCE:-1}
+  TRITON_URL: triton:8001
+  AUTH_MODE: dev
+  AUTH_DEV_SECRET: ${AUTH_DEV_SECRET:-local-dev-secret-change-me-0123456789}
+  INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-internal-token}
+  RELEASE_CONTROLLER_URL: http://release-controller:8090
+  TASKSPEC_DIR: /etc/biopulse/tasks
+  AIRFLOW_URL: ${AIRFLOW_URL:-http://airflow:8080}
+  AIRFLOW_USERNAME: admin
+  AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD:-admin}
+
+x-python: &python
+  build: {context: ., dockerfile: deploy/docker/Dockerfile.python, args: {SERVICE: ocsr-api}}
+  image: biopulse/platform:dev
+  restart: unless-stopped
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
+    minio-init: {condition: service_completed_successfully}
+    redpanda-init: {condition: service_completed_successfully}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: biopulse, POSTGRES_PASSWORD: biopulse, POSTGRES_DB: biopulse}
+    volumes: [pg-data:/var/lib/postgresql/data]
+    ports: ["5432:5432"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U biopulse"], interval: 5s, retries: 20}
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 20}
+
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    command: ["redpanda", "start", "--overprovisioned", "--smp", "1", "--memory", "1G", "--reserve-memory", "0M",
+              "--node-id", "0", "--check=false", "--kafka-addr", "0.0.0.0:9092",
+              "--advertise-kafka-addr", "redpanda:9092"]
+    ports: ["9092:9092"]
+
+  redpanda-init:
+    image: redpandadata/redpanda:v24.2.7
+    depends_on: [redpanda]
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        until rpk cluster health -X brokers=redpanda:9092 | grep -q 'Healthy:.*true'; do sleep 2; done
+        # SPEC §7.4 topic 分区/保留
+        rpk topic create biopulse.prediction.v1 -p 12 -c retention.ms=604800000 -X brokers=redpanda:9092 || true
+        rpk topic create biopulse.feedback.v1 -p 6 -c retention.ms=2592000000 -X brokers=redpanda:9092 || true
+        rpk topic create biopulse.job.created -p 6 -c retention.ms=604800000 -X brokers=redpanda:9092 || true
+        rpk topic create biopulse.exposure.v1 -p 6 -c retention.ms=2592000000 -X brokers=redpanda:9092 || true
+        rpk topic create biopulse.drift.v1 -p 3 -c retention.ms=2592000000 -X brokers=redpanda:9092 || true
+        rpk topic create biopulse.dlq.v1 -p 3 -c retention.ms=1209600000 -X brokers=redpanda:9092 || true
+        rpk topic create biopulse.training.v1 biopulse.release.v1 -p 3 -X brokers=redpanda:9092 || true
+
+  minio:
+    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment: {MINIO_ROOT_USER: biopulse, MINIO_ROOT_PASSWORD: biopulse-secret}
+    volumes: [minio-data:/data]
+    ports: ["9000:9000", "9001:9001"]
+    healthcheck: {test: ["CMD", "mc", "ready", "local"], interval: 5s, retries: 20}
+
+  minio-init:
+    image: minio/mc:RELEASE.2024-10-08T09-37-26Z
+    depends_on: {minio: {condition: service_healthy}}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mc alias set bp http://minio:9000 biopulse biopulse-secret
+        for b in bronze silver-pages silver-items gold-predictions models mlflow backups uploads; do mc mb -p bp/$$b; done
+        mc mb -p --with-lock bp/gold-datasets      # FR-DATA-02：数据集桶对象锁（WORM）
+        mc ilm rule add --expire-days 30 bp/silver-pages || true    # SPEC §7.8 渲染页 30 天
+        mc ilm rule add --expire-days 365 bp/gold-predictions || true
+
+  ocsr-api:
+    <<: *python
+    command: ["ocsr-api"]
+    environment: {<<: *svc-env, PUBLIC_BASE_URL: "http://localhost:8080", CORS_ORIGINS: "http://localhost:5173"}
+    ports: ["8080:8080"]
+
+  release-controller:
+    <<: *python
+    command: ["release-controller"]
+    environment: {<<: *svc-env, ARTIFACT_DIR: /artifacts, GATE_RUNNER: subprocess, ARTIFACT_UPLOAD: "1"}
+    volumes: [artifacts:/artifacts, ./.data/train-out:/train-out]
+    ports: ["8090:8090"]
+
+  job-worker:
+    <<: *python
+    command: ["job-worker", "run"]
+    environment: {<<: *svc-env, OCSR_API_URL: "http://ocsr-api:8080", WORKER_API_KEY: "${WORKER_API_KEY:-}",
+                  MAX_INFLIGHT_PAGES: "4"}
+
+  hard-example-miner:
+    <<: *python
+    command: ["job-worker", "miner"]
+    environment: *svc-env
+
+  web:
+    build: {context: ., dockerfile: deploy/docker/Dockerfile.web}
+    depends_on: [ocsr-api]
+    ports: ["5173:8080"]
+
+  # --- 数据/训练编排（docker compose --profile pipelines up）：Airflow standalone + Spark local[*] ---
+  # 训练阶段在 Airflow 容器内以本地执行器运行（BIOPULSE_TRAIN_EXECUTOR=local，CPU recipe）；
+  # 生产在 K8s 上用 KubernetesPodOperator + GPU 训练镜像。
+  airflow:
+    profiles: ["pipelines"]
+    build: {context: ., dockerfile: deploy/docker/Dockerfile.airflow}
+    command: ["standalone"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      minio-init: {condition: service_completed_successfully}
+    environment:
+      <<: *svc-env
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth
+      AIRFLOW_CONN_SPARK_DEFAULT: "spark://local?deploy-mode=client&spark_binary=spark-submit"
+      _AIRFLOW_WWW_USER_USERNAME: admin
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_PASSWORD:-admin}
+      BIOPULSE_TRAIN_EXECUTOR: local
+      ARTIFACT_ROOT: /opt/airflow/runs
+      RELEASE_CONTROLLER_URL: http://release-controller:8090
+    ports: ["8088:8080"]
+
+  triton:
+    profiles: ["gpu"]
+    image: nvcr.io/nvidia/tritonserver:24.05-py3
+    command: ["tritonserver", "--model-repository=/models", "--model-control-mode=explicit",
+              "--strict-model-config=true", "--metrics-port=8002"]
+    volumes: [./deploy/triton/model_repository:/models]
+    shm_size: 2gb
+    deploy: {resources: {reservations: {devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]}}}
+    ports: ["8000:8000", "8001:8001", "8002:8002"]
+
+volumes: {pg-data: {}, minio-data: {}, artifacts: {}}

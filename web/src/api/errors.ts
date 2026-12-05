@@ -1,0 +1,40 @@
+// 统一错误：按 code 映射 UI 文案，不直接展示后端 message（SPEC §4.3）
+export class ApiError extends Error {
+  constructor(
+    public code: string,
+    public status: number,
+    public requestId: string | null,
+    public retryAfter: number | null,
+    public details: Record<string, unknown> = {},
+  ) {
+    super(code);
+  }
+}
+
+const MESSAGES: Record<string, string> = {
+  invalid_image: "图片无法解析，请上传 PNG / JPEG / TIFF",
+  invalid_request: "请求参数有误",
+  unauthenticated: "登录已过期，请重新登录",
+  forbidden: "没有权限执行该操作",
+  not_found: "资源不存在或已被删除",
+  conflict: "状态已变化或操作重复，请刷新后重试",
+  payload_too_large: "文件过大（单图 ≤ 20MB，PDF ≤ 200MB）",
+  image_too_small: "图片尺寸过小",
+  validation_failed: "内容未通过校验",
+  rate_limited: "请求过于频繁，已触发限流",
+  quota_exceeded: "今日额度已用完",
+  model_unavailable: "模型暂不可用，请稍后重试",
+  dependency_unavailable: "依赖服务暂不可用，请稍后重试",
+  inference_timeout: "识别超时，请重试或改用异步任务",
+  internal_error: "服务内部错误",
+};
+
+export function describeError(err: unknown): string {
+  if (err instanceof ApiError) {
+    const base = MESSAGES[err.code] ?? "请求失败";
+    const wait = err.retryAfter ? `（${err.retryAfter}s 后可重试）` : "";
+    const rid = err.requestId ? ` · 请求号 ${err.requestId}` : "";
+    return `${base}${wait}${rid}`;
+  }
+  return "网络异常，请检查连接";
+}

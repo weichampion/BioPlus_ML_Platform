@@ -1,0 +1,44 @@
+# 图像分类 TaskSpec（SPEC §3.3 / §8.4；多任务验证 E8）
+apiVersion: biopulse.ai/v1alpha1
+kind: TaskSpec
+metadata:
+  name: pathology-classification
+  namespace: bp-training-path
+spec:
+  taskType: image_classification
+  input:
+    modality: image
+    shape: [3, 224, 224]
+    preprocess: biopulse.tasks.classification.preprocess:v1
+  output:
+    type: class_probabilities
+    classes: [tumor, normal, stroma, necrosis]
+  data:
+    split: stratified_group
+    groupKey: slide_id
+    leakageKeys: [patient_id]
+  runtime:
+    backend: onnx
+    precision: fp16
+    maxBatch: 32
+    tritonModels: [pathology_vit]
+    stages: {pathology_vit: classifier}
+  metrics:
+    primary: macro_f1
+    slices: [scanner, magnification]
+    gates:
+      - macro_f1 >= 0.90
+      - ece <= 0.05
+      - p99_ms <= 30
+  slo: {p99Ms: 30, minRps: 200}
+  release:
+    strategy: canary
+    steps: [5, 25, 100]
+    guardrails: [error_rate, p99]
+    stepMinutes: 10
+  ui:
+    renderer: classification
+    editor: select
+  review:
+    confidenceThreshold: 0.7
+    auditSampleRate: 0.01

@@ -1,0 +1,44 @@
+# OCSR TaskSpec（SPEC §3.1 / §17.2）
+apiVersion: biopulse.ai/v1alpha1
+kind: TaskSpec
+metadata:
+  name: ocsr
+  namespace: bp-training-ocsr
+spec:
+  taskType: ocsr
+  input:
+    modality: image
+    shape: [3, 384, 384]
+    preprocess: biopulse.tasks.ocsr.preprocess:v1
+  output:
+    type: smiles
+    canonicalize: true
+    derive: [inchikey]
+  data:
+    split: scaffold
+    groupKey: scaffold_hash
+    leakageKeys: [inchikey, family_id]
+  runtime:
+    backend: onnx+python        # 常规发布零停机；TRT 作为性能模式（SPEC §9.6）
+    precision: fp16
+    maxBatch: 8
+    tritonModels: [ocsr_detector, ocsr_encoder, ocsr_decoder]
+  metrics:
+    primary: inchikey_match
+    slices: [scaffold_freq, source, quality, stereo]
+    gates:
+      - inchikey_match >= 0.96
+      - rdkit_valid >= 0.995
+      - p99_ms <= 100           # ONNX 运行时模型级 P99（SPEC §1.6 / §9.4 G3）；TRT 模式为 80
+  slo: {p99Ms: 100, minRps: 150}
+  release:
+    strategy: canary
+    steps: [1, 5, 25, 100]
+    guardrails: [error_rate, p99, rdkit_valid, drift]
+    stepMinutes: 10
+  ui:
+    renderer: molecule
+    editor: ketcher
+  review:
+    confidenceThreshold: 0.85
+    auditSampleRate: 0.01

@@ -1,0 +1,87 @@
+# Release Controller 部署（docs/03 §9）
+# 单副本 + Recreate：靠 DB 租约保证幂等；未来可多副本 + Lease 选举
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: release-controller, namespace: bp-orchestration}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: release-controller}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: ["jobset.x-k8s.io"]
+    resources: ["jobsets"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: release-controller}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: release-controller}
+subjects:
+  - {kind: ServiceAccount, name: release-controller, namespace: bp-orchestration}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: release-controller
+  namespace: bp-orchestration
+  labels: {app: release-controller, tier: platform}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: release-controller}
+  template:
+    metadata:
+      labels: {app: release-controller, tier: platform}
+    spec:
+      serviceAccountName: release-controller
+      priorityClassName: platform
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000}
+      containers:
+        - name: controller
+          image: harbor.local/biopulse/release-controller:1.0
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - {name: PG_DSN, valueFrom: {secretKeyRef: {name: release-db, key: dsn}}}
+            - {name: REDIS_URL, value: "redis://redis.bp-online:6379/0"}
+            - {name: TRITON_URL, value: "http://triton-ocsr.bp-online:8000"}
+            - {name: ARTIFACT_DIR, value: "/artifacts"}
+            - {name: MODEL_BUCKET_URI, value: "s3://biopulse/models/releases"}
+            - {name: RELEASE_DRY_RUN, value: "0"}
+          resources:
+            requests: {cpu: "500m", memory: 1Gi}
+            limits:   {cpu: "2", memory: 4Gi}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          volumeMounts:
+            - {name: artifacts, mountPath: /artifacts}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+      volumes:
+        - name: artifacts
+          emptyDir: {sizeLimit: 50Gi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: release-controller, namespace: bp-orchestration}
+spec:
+  selector: {app: release-controller}
+  ports: [{name: http, port: 8080, targetPort: 8080}]

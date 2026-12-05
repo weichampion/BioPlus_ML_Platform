@@ -1,0 +1,23 @@
+[project]
+name = "biopulse-ocsr-api"
+version = "0.1.0"
+description = "在线 API：鉴权/配额/幂等/缓存/编排/异步任务/复核/反馈（SPEC §5 / §6.1 / §10）"
+requires-python = ">=3.11"
+dependencies = [
+  "biopulse-core", "biopulse-tasks", "biopulse-chem-ops",
+  "fastapi>=0.110", "uvicorn[standard]>=0.29", "python-multipart>=0.0.9", "httpx>=0.27",
+  "pyjwt[crypto]>=2.8", "prometheus-client>=0.20", "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+triton = ["tritonclient[grpc]>=2.44"]
+
+[project.scripts]
+ocsr-api = "ocsr_api.app:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

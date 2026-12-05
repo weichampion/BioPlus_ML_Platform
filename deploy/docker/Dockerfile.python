@@ -1,0 +1,27 @@
+# 统一 Python 服务镜像（ocsr-api / release-controller / job-worker / ml gates）
+#   docker build -f deploy/docker/Dockerfile.python --build-arg SERVICE=ocsr-api -t biopulse/ocsr-api .
+# 供应链（SPEC §14.2）：基础镜像应按 digest 固定；CI 中 Trivy 扫描 + cosign 签名。
+FROM python:3.11-slim AS build
+ARG SERVICE=ocsr-api
+WORKDIR /src
+RUN pip install --no-cache-dir --upgrade pip wheel
+COPY packages/ packages/
+COPY services/ services/
+COPY ml/ ml/
+COPY pipelines/ pipelines/
+RUN pip wheel --no-cache-dir -w /wheels \
+      ./packages/biopulse-core[postgres,kafka,s3] ./packages/biopulse-chem-ops[chem] ./packages/biopulse-tasks \
+      ./ml ./pipelines ./services/${SERVICE}
+
+FROM python:3.11-slim
+ARG SERVICE=ocsr-api
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 TASKSPEC_DIR=/etc/biopulse/tasks
+RUN useradd --uid 1000 --create-home biopulse
+COPY --from=build /wheels /wheels
+RUN pip install --no-cache-dir /wheels/*.whl && rm -rf /wheels
+COPY tasks/ /etc/biopulse/tasks/
+USER 1000
+WORKDIR /home/biopulse
+EXPOSE 8080
+# 入口由 compose / K8s 指定：ocsr-api | release-controller | job-worker run | job-worker miner
+CMD ["ocsr-api"]

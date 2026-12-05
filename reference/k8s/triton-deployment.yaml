@@ -1,0 +1,160 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bp-online
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+# 热加载关键：Triton 直接挂"可写"的 registry PVC，sync Job 也挂同一个 PVC。
+# 不能用 initContainer 拷到 emptyDir，否则每次重启才能看到新模型（无法无缝发布）。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ocsr-model-registry
+  namespace: bp-online
+spec:
+  accessModes: [ReadWriteOnce]          # local-path 不支持 ROX；Triton 与 sync Job 同节点
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 50Gi
+---
+# 首次启动的种子仓库（由发布流水线初始化一次）；之后由 registry 热更新
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ocsr-model-seed
+  namespace: bp-online
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: triton-ocsr
+  namespace: bp-online
+  labels: { app: triton-ocsr, tier: inference }
+spec:
+  replicas: 1                      # 单卡：副本数固定 1，详见 spec §7.8
+  strategy:
+    type: Recreate                 # 不允许两个 Triton 同时占卡
+  selector:
+    matchLabels: { app: triton-ocsr }
+  template:
+    metadata:
+      labels: { app: triton-ocsr, tier: inference }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8002"
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: ubuntu-2080ti
+        gpu-model: rtx-2080ti
+      tolerations:
+        - key: dedicated
+          operator: Equal
+          value: inference
+          effect: NoSchedule
+      priorityClassName: online-critical
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        fsGroup: 1000
+
+      initContainers:
+        # 只在 registry 为空时灌入种子；已有模型时绝不覆盖（避免重启回滚线上）
+        - name: bootstrap-registry
+          image: harbor.local/biopulse/engine-selector:1.0
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              if [ ! -f /models/ocsr_encoder/config.pbtxt ]; then
+                echo "registry empty: seeding from /seed"
+                cp -r /seed/. /models/
+              else
+                echo "registry present: skip seeding"
+              fi
+              chown -R 1000:1000 /models
+          resources:
+            requests: { cpu: "200m", memory: "256Mi" }
+            limits:   { cpu: "1", memory: "512Mi" }
+          volumeMounts:
+            - { name: model-seed, mountPath: /seed, readOnly: true }
+            - { name: model-registry, mountPath: /models }
+
+      containers:
+        - name: triton
+          image: nvcr.io/nvidia/tritonserver:24.05-py3
+          args:
+            - tritonserver
+            - --model-repository=/models
+            - --model-control-mode=explicit
+            - --load-model=ocsr_detector
+            - --load-model=ocsr_encoder
+            - --load-model=ocsr_decoder
+            - --strict-model-config=true
+            - --http-port=8000
+            - --grpc-port=8001
+            - --metrics-port=8002
+            - --pinned-memory-pool-byte-size=268435456
+            - --cuda-memory-pool-byte-size=0:536870912
+            - --log-info=true
+          ports:
+            - { name: http, containerPort: 8000 }
+            - { name: grpc, containerPort: 8001 }
+            - { name: metrics, containerPort: 8002 }
+          resources:
+            requests: { cpu: "4", memory: "8Gi", nvidia.com/gpu: "1" }
+            limits:   { cpu: "8", memory: "16Gi", nvidia.com/gpu: "1" }
+          startupProbe:
+            httpGet: { path: /v2/health/ready, port: 8000 }
+            initialDelaySeconds: 20
+            periodSeconds: 5
+            failureThreshold: 20          # 最多等 120s（engine 加载）
+          readinessProbe:
+            httpGet: { path: /v2/health/ready, port: 8000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /v2/health/live, port: 8000 }
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            # Triton 需要写 /tmp 与模型目录的临时文件，保留 non-root
+            runAsNonRoot: true
+            runAsUser: 1000
+          volumeMounts:
+            - { name: model-registry, mountPath: /models }
+            - { name: dshm, mountPath: /dev/shm }
+            - { name: tmp, mountPath: /tmp }
+
+      volumes:
+        - name: model-seed
+          persistentVolumeClaim: { claimName: ocsr-model-seed, readOnly: true }
+        - name: model-registry
+          persistentVolumeClaim: { claimName: ocsr-model-registry }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: triton-ocsr
+  namespace: bp-online
+spec:
+  selector: { app: triton-ocsr }
+  ports:
+    - { name: http, port: 8000, targetPort: 8000 }
+    - { name: grpc, port: 8001, targetPort: 8001 }
+---
+# 单副本 PDB 会阻塞节点 drain，因此不设 minAvailable；
+# 维护窗口内允许短暂不可用（spec §7.11 / §10.1）

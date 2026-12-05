@@ -1,0 +1,51 @@
+# ocsr_detector —— 页面分子区域检测（TensorRT, sm_75）
+# 引擎由 reference/tools/build_trt.sh 在目标 GPU 上构建
+name: "ocsr_detector"
+platform: "tensorrt_plan"
+max_batch_size: 8
+
+input [
+  {
+    name: "image"
+    data_type: TYPE_FP16
+    dims: [ 3, 1024, 1024 ]
+  }
+]
+
+output [
+  { name: "boxes"   data_type: TYPE_FP16 dims: [ 100, 4 ] },   # 归一化 cx,cy,w,h
+  { name: "scores"  data_type: TYPE_FP16 dims: [ 100 ] },
+  { name: "classes" data_type: TYPE_INT32 dims: [ 100 ] }
+]
+
+# 页面级请求批量小；延迟敏感，队列延迟压到 1ms
+dynamic_batching {
+  max_queue_delay_microseconds: 1000
+  priority_levels: 2
+  default_priority_level: 1
+  priority_queue_policy {
+    key: 0
+    value: {
+      timeout_action: REJECT
+      default_timeout_microseconds: 5000
+      max_queue_size: 32
+    }
+  }
+  priority_queue_policy {
+    key: 1
+    value: { timeout_action: REJECT max_queue_size: 64 }
+  }
+}
+
+instance_group [
+  { count: 1 kind: KIND_GPU }
+]
+
+# 引擎输入固定 1024x1024，动态轴只有 batch；由 Triton 负责 padding
+optimization {
+  input_pinned_memory  { enable: true }
+  output_pinned_memory { enable: true }
+}
+
+# 必须允许 stable + canary + previous 共存；specific 会把新版本挡在外面
+version_policy: { latest { num_versions: 3 } }

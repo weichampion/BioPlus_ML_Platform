@@ -1,0 +1,102 @@
+# TaskSpec：把"任务差异"收敛成配置（docs/06 §4）
+# 共享：数据/训练/制品/发布/Triton/配额/观测
+# 差异：预处理、后处理、指标、门禁、切分、UI 渲染
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: taskspecs.biopulse.ai
+spec:
+  group: biopulse.ai
+  scope: Namespaced
+  names:
+    plural: taskspecs
+    singular: taskspec
+    kind: TaskSpec
+    shortNames: [ts]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: biopulse.ai/v1alpha1
+kind: TaskSpec
+metadata:
+  name: ocsr
+  namespace: bp-training-ocsr
+spec:
+  taskType: ocsr
+  input:
+    modality: image
+    shape: [3, 384, 384]
+    preprocess: biopulse.tasks.ocsr.preprocess:v1
+  output:
+    type: smiles
+    canonicalize: true
+    derive: [inchikey]
+  data:
+    split: scaffold
+    groupKey: scaffold_hash
+    leakageKeys: [inchikey, family_id]
+  runtime:
+    backend: tensorrt+python
+    precision: fp16
+    maxBatch: 8
+    tritonModels: [ocsr_detector, ocsr_encoder, ocsr_decoder]
+  metrics:
+    primary: inchikey_match
+    slices: [scaffold_freq, source, quality, stereo]
+    gates:
+      - inchikey_match >= 0.96
+      - rdkit_valid >= 0.995
+      - p99_ms <= 80
+  slo: {p99Ms: 80, minRps: 150}
+  release:
+    strategy: canary
+    steps: [1, 5, 25, 100]
+    guardrails: [error_rate, p99, rdkit_valid, drift]
+  ui:
+    renderer: molecule
+    editor: ketcher
+---
+apiVersion: biopulse.ai/v1alpha1
+kind: TaskSpec
+metadata:
+  name: pathology-classification
+  namespace: bp-training-path
+spec:
+  taskType: image_classification
+  input:
+    modality: image
+    shape: [3, 224, 224]
+    preprocess: biopulse.tasks.classification.preprocess:v1
+  output:
+    type: class_probabilities
+    classes: [tumor, normal, stroma, necrosis]
+  data:
+    split: stratified_group
+    groupKey: slide_id
+    leakageKeys: [patient_id]
+  runtime:
+    backend: tensorrt
+    precision: fp16
+    maxBatch: 32
+    tritonModels: [pathology_vit]
+  metrics:
+    primary: macro_f1
+    slices: [class, scanner, magnification]
+    gates:
+      - macro_f1 >= 0.90
+      - ece <= 0.05
+      - p99_ms <= 30
+  slo: {p99Ms: 30, minRps: 200}
+  release:
+    strategy: canary
+    steps: [5, 25, 100]
+    guardrails: [error_rate, p99, macro_f1]
+  ui:
+    renderer: classification
+    editor: none

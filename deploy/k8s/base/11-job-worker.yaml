@@ -1,0 +1,55 @@
+# job-worker（可水平扩，FR-ARCH-03）+ hard-example-miner（MVP 替代 Flink HardExampleMiner）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: job-worker
+  namespace: bp-online
+  labels: {app: job-worker, biopulse.ai/tenant: platform, biopulse.ai/project: serving, biopulse.ai/workload: batch}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: job-worker}}
+  template:
+    metadata:
+      labels: {app: job-worker, biopulse.ai/tenant: platform, biopulse.ai/project: serving,
+               biopulse.ai/run-id: static, biopulse.ai/workload: batch}
+    spec:
+      priorityClassName: platform
+      terminationGracePeriodSeconds: 60
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: worker
+          image: harbor.local/biopulse/platform:0.1.0
+          args: ["job-worker", "run"]
+          envFrom: [{configMapRef: {name: biopulse-config}}, {secretRef: {name: biopulse-secrets}}]
+          env:
+            - {name: OCSR_API_URL, value: "http://ocsr-api.bp-online:8080"}
+            - {name: MAX_INFLIGHT_PAGES, value: "4"}
+            - {name: GPU_QUEUE_TOKENS, value: "8"}
+          resources: {requests: {cpu: "1", memory: 1Gi}, limits: {cpu: "2", memory: 3Gi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {sizeLimit: 4Gi}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hard-example-miner
+  namespace: bp-online
+  labels: {app: hard-example-miner, biopulse.ai/tenant: platform, biopulse.ai/project: data, biopulse.ai/workload: stream}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: hard-example-miner}}
+  template:
+    metadata:
+      labels: {app: hard-example-miner, biopulse.ai/tenant: platform, biopulse.ai/project: data,
+               biopulse.ai/run-id: static, biopulse.ai/workload: stream}
+    spec:
+      priorityClassName: platform
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: miner
+          image: harbor.local/biopulse/platform:0.1.0
+          args: ["job-worker", "miner"]
+          envFrom: [{configMapRef: {name: biopulse-config}}, {secretRef: {name: biopulse-secrets}}]
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "1", memory: 1Gi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}

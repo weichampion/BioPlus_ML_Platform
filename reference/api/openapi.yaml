@@ -1,0 +1,374 @@
+openapi: 3.1.0
+info:
+  title: BioPulse OCSR API
+  version: "1.0.0"
+  description: |
+    光学化学结构识别（OCSR）在线服务。
+    - 同步接口用于单页/单图交互式识别（P95 ≤ 350ms）
+    - 异步接口用于整份 PDF（P95 ≤ 10min / 100 页）
+    所有响应均带 X-Request-Id、X-Model-Version；命中缓存时 X-Cache: hit。
+servers:
+  - url: https://api.biopulse.local
+    description: 生产
+  - url: http://ocsr-api.bp-online.svc.cluster.local:8080
+    description: 集群内
+security:
+  - bearerAuth: []
+tags:
+  - name: ocr
+  - name: jobs
+  - name: ops
+paths:
+  /v1/ocr/structure:
+    post:
+      tags: [ocr]
+      summary: 同步识别单张图片中的分子结构
+      operationId: recognizeStructure
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Priority'
+        - $ref: '#/components/parameters/NoCache'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image:
+                  type: string
+                  format: binary
+                  description: PNG/JPEG/TIFF，≤ 20MB，像素 ≤ 40MP
+                options:
+                  type: string
+                  description: JSON 字符串，见 RecognizeOptions
+                  example: '{"return_bbox":true,"beam":3,"max_len":256}'
+      responses:
+        '200':
+          description: 识别成功
+          headers:
+            X-Request-Id: { $ref: '#/components/headers/X-Request-Id' }
+            X-Model-Version: { $ref: '#/components/headers/X-Model-Version' }
+            X-Cache: { $ref: '#/components/headers/X-Cache' }
+            X-Elapsed-Ms: { $ref: '#/components/headers/X-Elapsed-Ms' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecognizeResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+
+  /v1/jobs:
+    post:
+      tags: [jobs]
+      summary: 创建 PDF 异步识别任务
+      operationId: createJob
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: PDF，≤ 200MB
+                options:
+                  type: string
+                  description: JSON 字符串（pages、dpi、split_mode 等）
+      responses:
+        '202':
+          description: 已入队
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobCreated' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+    get:
+      tags: [jobs]
+      summary: 列出当前租户的任务
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [queued, running, succeeded, failed, canceled] } }
+        - { name: limit, in: query, schema: { type: integer, default: 20, maximum: 100 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Job' } }
+
+  /v1/jobs/{job_id}:
+    get:
+      tags: [jobs]
+      summary: 查询任务状态
+      parameters:
+        - { name: job_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [jobs]
+      summary: 取消任务（仅 queued/running）
+      parameters:
+        - { name: job_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '202': { description: 已请求取消 }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 任务已结束，无法取消 }
+
+  /v1/jobs/{job_id}/results:
+    get:
+      tags: [jobs]
+      summary: 下载任务结果（JSONL）
+      parameters:
+        - { name: job_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 结果文件
+          content:
+            application/x-ndjson:
+              schema: { type: string }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 任务未完成 }
+
+  /v1/models:
+    get:
+      tags: [ops]
+      summary: 当前加载的模型与流量权重
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  models:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        stable_version: { type: integer }
+                        canary_version: { type: integer, nullable: true }
+                        canary_weight: { type: integer, minimum: 0, maximum: 100 }
+                        loaded: { type: boolean }
+
+  /v1/feedback:
+    post:
+      tags: [ocr]
+      summary: 提交人工修正（标注工作台调用）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [crop_id, verdict]
+              properties:
+                crop_id: { type: string }
+                smiles_human: { type: string, nullable: true }
+                verdict: { type: string, enum: [correct, corrected, rejected] }
+                annotator: { type: string }
+      responses:
+        '202': { description: 已接收 }
+
+  /healthz:
+    get:
+      tags: [ops]
+      security: []
+      summary: 存活探针
+      responses:
+        '200': { description: OK, content: { text/plain: { schema: { type: string, example: ok } } } }
+
+  /readyz:
+    get:
+      tags: [ops]
+      security: []
+      summary: 就绪探针（Triton ready + 模型已加载 + 缓存可用）
+      responses:
+        '200': { description: OK }
+        '503': { description: 依赖未就绪 }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, maxLength: 128 }
+      description: 24h 内相同 key 返回首次结果，不重复计算
+    Priority:
+      name: X-Request-Priority
+      in: header
+      required: false
+      schema: { type: string, enum: [interactive, batch], default: interactive }
+    NoCache:
+      name: X-No-Cache
+      in: header
+      required: false
+      schema: { type: boolean, default: false }
+
+  headers:
+    X-Request-Id: { schema: { type: string }, description: 请求唯一 ID }
+    X-Model-Version: { schema: { type: string }, description: 实际使用的模型版本 }
+    X-Cache: { schema: { type: string, enum: [hit, miss] } }
+    X-Elapsed-Ms: { schema: { type: integer } }
+
+  schemas:
+    RecognizeOptions:
+      type: object
+      properties:
+        return_bbox: { type: boolean, default: true }
+        beam: { type: integer, default: 3, minimum: 1, maximum: 5 }
+        max_len: { type: integer, default: 256, maximum: 512 }
+        canonicalize: { type: boolean, default: true }
+
+    Molecule:
+      type: object
+      required: [smiles, smiles_canonical, confidence, valid]
+      properties:
+        smiles: { type: string, description: 模型原始输出 }
+        smiles_canonical: { type: string, description: RDKit canonical SMILES }
+        inchikey: { type: string, nullable: true, description: 27 位 InChIKey }
+        confidence: { type: number, format: float, minimum: 0, maximum: 1 }
+        valid: { type: boolean, description: RDKit 可解析且价态合法 }
+        bbox: { type: array, items: { type: number }, minItems: 4, maxItems: 4, description: "归一化 [x1,y1,x2,y2]" }
+        warnings:
+          type: array
+          items: { type: string, enum: [low_confidence, rdkit_invalid, truncated, beam_reduced, degraded] }
+
+    Timings:
+      type: object
+      properties:
+        auth: { type: integer }
+        queue: { type: integer }
+        decode: { type: integer }
+        detect: { type: integer }
+        crop: { type: integer }
+        encode: { type: integer }
+        decode_seq: { type: integer }
+        post: { type: integer }
+        total: { type: integer }
+
+    RecognizeResponse:
+      type: object
+      required: [request_id, model, results, timings_ms]
+      properties:
+        request_id: { type: string }
+        model:
+          type: object
+          properties:
+            name: { type: string, example: ocsr }
+            version: { type: string, example: 1.7.3 }
+        cached: { type: boolean }
+        degraded: { type: string, nullable: true, enum: [L1, L2, L3, null] }
+        results: { type: array, items: { $ref: '#/components/schemas/Molecule' } }
+        timings_ms: { $ref: '#/components/schemas/Timings' }
+
+    JobCreated:
+      type: object
+      required: [job_id, status, poll_url]
+      properties:
+        job_id: { type: string }
+        status: { type: string, example: queued }
+        poll_url: { type: string, example: /v1/jobs/01HQ... }
+        estimated_seconds: { type: integer, nullable: true }
+
+    Job:
+      type: object
+      required: [job_id, status, created_at]
+      properties:
+        job_id: { type: string }
+        status: { type: string, enum: [queued, running, succeeded, failed, canceled] }
+        progress:
+          type: object
+          properties:
+            pages_total: { type: integer }
+            pages_done: { type: integer }
+            molecules_found: { type: integer }
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+        error:
+          type: object
+          nullable: true
+          properties:
+            code: { type: string }
+            message: { type: string }
+        results_url: { type: string, nullable: true }
+
+    Error:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+          enum: [invalid_image, payload_too_large, image_too_small, rate_limited,
+                 model_unavailable, inference_timeout, internal_error, not_found, conflict]
+        message: { type: string }
+        request_id: { type: string }
+        retryable: { type: boolean }
+        details: { type: object, additionalProperties: true }
+
+  responses:
+    BadRequest:
+      description: 请求非法
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PayloadTooLarge:
+      description: 请求体过大
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unprocessable:
+      description: 图像不满足最小要求
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: 超出配额
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: 模型不可用/熔断
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Timeout:
+      description: 推理超时
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: 资源不存在
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }

@@ -1,0 +1,70 @@
+# KEDA 扩缩：只扩 CPU 侧的 API 与 worker，GPU 副本固定为 1（spec §7.8）
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: ocsr-api
+  namespace: bp-online
+spec:
+  scaleTargetRef:
+    name: ocsr-api
+  minReplicaCount: 2
+  maxReplicaCount: 6
+  pollingInterval: 15
+  cooldownPeriod: 120
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.bp-observability:9090
+        metricName: ocsr_inflight_requests
+        query: sum(ocsr_inflight_requests{namespace="bp-online"})
+        threshold: "64"
+    - type: cpu
+      metadata:
+        type: Utilization
+        value: "65"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: ocsr-job-worker
+  namespace: bp-online
+spec:
+  scaleTargetRef:
+    name: ocsr-job-worker
+  minReplicaCount: 1
+  maxReplicaCount: 8
+  pollingInterval: 15
+  cooldownPeriod: 180
+  triggers:
+    - type: redis
+      metadata:
+        addressFromEnv: REDIS_ADDR
+        listName: ocsr:jobs:normal
+        listLength: "20"
+        enableTLS: "false"
+---
+# 病理模型：按时间窗加载/卸载，避免白天与 OCSR 抢 SM
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: pathology-model-toggle
+  namespace: bp-online
+spec:
+  jobTargetRef:
+    template:
+      spec:
+        restartPolicy: Never
+        containers:
+          - name: toggle
+            image: harbor.local/biopulse/model-toggle:1.0
+            env:
+              - { name: TRITON_URL, value: "triton-ocsr.bp-online:8000" }
+              - { name: MODEL, value: "pathology_vit" }
+              - { name: ACTION, value: "unload" }
+  triggers:
+    - type: cron
+      metadata:
+        timezone: Asia/Shanghai
+        start: "0 8 * * *"      # 08:00 卸载
+        end:   "0 20 * * *"     # 20:00 加载
+        desiredReplicas: "1"

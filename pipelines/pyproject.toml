@@ -1,0 +1,20 @@
+[project]
+name = "biopulse-pipelines"
+version = "0.1.0"
+description = "数据集批处理管线（Spark / 本地引擎）与 Airflow 任务库（SPEC §7.3 / §8.2）"
+requires-python = ">=3.11"
+dependencies = ["biopulse-core", "biopulse-tasks", "biopulse-chem-ops", "numpy>=1.26", "pillow>=10",
+                "pymupdf>=1.24", "pyyaml>=6.0", "requests>=2.31"]
+
+[project.optional-dependencies]
+spark = ["pyspark>=3.5,<4"]
+
+[project.scripts]
+biopulse-build-dataset = "biopulse_pipelines.dataset.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

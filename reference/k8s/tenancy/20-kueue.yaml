@@ -1,0 +1,75 @@
+# Kueue 队列/配额示例（docs/04 §4.3）
+# ⚠️ 这是"≥4 卡"的规划示例；当前只有 2 卡，不要直接 apply。
+# 当前阶段用 tools/gpu_lease.py + PriorityClass 即可。
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ResourceFlavor
+metadata: {name: gpu-3090}
+spec:
+  nodeLabels: {gpu-model: rtx-3090}
+  taints:
+    - {key: dedicated, value: training, effect: NoSchedule}
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ResourceFlavor
+metadata: {name: cpu-only}
+spec: {}
+---
+# 训练池：示例 3 张 3090（未来扩容后调整 nominalQuota）
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata: {name: cq-gpu-3090}
+spec:
+  namespaceSelector: {}
+  cohort: biopulse-gpu
+  resourceGroups:
+    - coveredResources: ["cpu", "memory", "nvidia.com/gpu"]
+      flavors:
+        - name: gpu-3090
+          resources:
+            - {name: "cpu", nominalQuota: "48"}
+            - {name: "memory", nominalQuota: "192Gi"}
+            - {name: "nvidia.com/gpu", nominalQuota: "3"}
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinCohort: Any
+    borrowWithinCohort:
+      policy: LowerPriority
+      maxPriorityThreshold: 10000
+---
+# 数据/CPU 池：Spark/Flink/打包
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata: {name: cq-cpu}
+spec:
+  namespaceSelector: {}
+  cohort: biopulse-gpu
+  resourceGroups:
+    - coveredResources: ["cpu", "memory"]
+      flavors:
+        - name: cpu-only
+          resources:
+            - {name: "cpu", nominalQuota: "32"}
+            - {name: "memory", nominalQuota: "96Gi"}
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinCohort: Any
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata: {name: lq-ocsr, namespace: bp-training-ocsr}
+spec: {clusterQueue: cq-gpu-3090}
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata: {name: lq-path, namespace: bp-training-path}
+spec: {clusterQueue: cq-gpu-3090}
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata: {name: lq-data, namespace: bp-data}
+spec: {clusterQueue: cq-cpu}
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata: {name: lq-dev, namespace: bp-dev}
+spec: {clusterQueue: cq-cpu}
