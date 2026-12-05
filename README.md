@@ -2,7 +2,7 @@
 
 > **开发规格：[`SPEC.md`](SPEC.md)**
 > 这是唯一的实现依据。`docs/background/` 是设计过程的历史分析，`reference/` 是早期代码骨架，二者都**不得作为规格**。
-> 实现说明见 [`docs/architecture/`](docs/architecture/overview.md)。
+> 实现说明见 [`docs/architecture/`](docs/architecture/overview.md)；**真机开发与二次开发规范见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**。
 
 ## 目录
 
