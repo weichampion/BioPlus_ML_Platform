@@ -34,6 +34,9 @@ spec:
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-data}}}]       # PG/MinIO/Redpanda
     - to: [{podSelector: {matchLabels: {app: release-controller}}}]   # P0-2：控制器与 API 同命名空间
       ports: [{port: 8090}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-observability}}}]
+      ports: [{port: 9090}]                                    # 资源视图：Prometheus / DCGM（C-22）
+    - ports: [{port: 443}, {port: 6443}]                       # 资源视图：kube-apiserver 只读 nodes/pods
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

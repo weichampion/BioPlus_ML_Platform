@@ -199,7 +199,8 @@ make dev-api
 | `GATE_NAMESPACE` / `GATE_IMAGE` / `GATE_ARTIFACTS_PVC` / `GATE_ARTIFACT_MOUNT` | `k8s` 模式：Job 命名空间、镜像、共享 PVC、挂载点（默认 `release-artifacts` / `/artifacts`） |
 | `GATE_SERVICE_ACCOUNT` / `GATE_TASKSPEC_MOUNT` | `k8s` 模式：Job 的 SA 与 TaskSpec 挂载路径 |
 | `GATE_NODE_SELECTOR` / `GATE_TOLERATIONS` | `k8s` 模式：JSON，如 `{"gpu-model":"rtx-2080ti"}`（`local-path` RWO 必须同节点） |
-| `PROM_URL` | guardrail 指标源；不设则 guardrail 无数据（不会触发自动回滚） |
+| `PROM_URL` | guardrail 指标源；不设则 guardrail 无数据（不会触发自动回滚）。ocsr-api 也用它读 DCGM 指标（资源视图） |
+| `GPU_K8S_SOURCE` / `GPU_INVENTORY` | ocsr-api 资源视图：`1` = 读 K8s nodes/pods（HAMi 分配，需 `biopulse-gpu-viewer` ClusterRole）；`GPU_INVENTORY` = 静态 JSON 兜底 |
 | `GUARDRAIL_INTERVAL_S` / `WARMUP_N` / `CONTROLLER_ID` / `RELEASE_DRY_RUN` | 见 SPEC §9 |
 
 ### 4.4 job-worker / 训练 / 管线
@@ -207,6 +208,7 @@ make dev-api
 | 变量 | 说明 |
 | :--- | :--- |
 | `OCSR_API_URL` / `WORKER_API_KEY` | worker 以平台服务账号调用 API（API Key 需 `tenant_id="*"`、`roles=["service"]`） |
+| `JOB_MAX_RUNNING` | 全局批处理槽位（C-20）；**ocsr-api 与 job-worker 必须相同**（API 用它算排队位置与资源是否不足） |
 | `MAX_INFLIGHT_PAGES` / `GPU_QUEUE_TOKENS` / `WORKER_ID` | 并发控制 |
 | `ARTIFACT_ROOT` | 训练运行目录（训练 PVC） |
 | `EXPORT_UPLOAD` | 1 = export 上传 `mlflow` 桶（集群内 MUST） |
@@ -570,3 +572,56 @@ curl -s $API/v1/usage  -H "Authorization: Bearer $TOKEN" | jq '.leases'
 | `linear_softmax` 的 G3 是 CPU 估算 | 与真实 GPU 性能不符 | 生产 MUST 由 perf_analyzer 在目标卡上覆盖 `perf/perf_analyzer.csv` |
 | `AUTH_MODE=dev` 进入共享环境 | 任何人可签发 token | 共享集群 MUST 使用 OIDC；dev 模式只限个人环境 |
 | 默认 `INTERNAL_TOKEN` | 非 dev 模式启动即报错（设计如此） | 生成随机值放入 Secret |
+
+---
+
+## 14. 排队、加急审批与资源视图（v0.2，SPEC §17.7 C-20 – C-22）
+
+### 14.1 异步任务排队
+
+| 概念 | 实现 | 配置 |
+| :--- | :--- | :--- |
+| 优先级 | `jobs.priority`：low / normal / high（用户可选）/ urgent（仅审批） | 提交时 `priority` 表单字段或 JSON 字段 |
+| 全局容量 | 同时 running 的异步任务数 ≤ `JOB_MAX_RUNNING` | ocsr-api 与 job-worker 同值 |
+| 租户公平 | 同优先级时，当前运行数少的租户先领取 | — |
+| 租户上限 | `quotas.max_concurrent_jobs`（默认 2；urgent 不受限） | `POST /v1/admin/tenants` 或直接改表 |
+| 背压 | 租户排队数 ≥ `quotas.max_queued_jobs` → 429 `queue_full`，`Retry-After: 30` | 同上 |
+| 可见性 | `GET /v1/jobs/{id}.queue`、`GET /v1/queue`、前端"我的任务 / 概览" | — |
+
+实现：`packages/biopulse-core/src/biopulse_core/scheduling.py`；worker 通过 `JobScheduler.claim()` 领取。
+
+### 14.2 加急审批（审批式抢占）
+
+```
+用户「申请加急」(POST /v1/preemptions，需理由)
+  → 管理员 / SRE 在「加急审批」页查看评估（资源是否不足、会暂停谁）
+  → 批准（申请人不能自批）/ 驳回，均写审计 + biopulse.scheduling.v1 事件
+  → 执行：目标升为 urgent
+        异步任务：资源不足 → 暂停 1 个更低优先级的运行中任务（worker 在下一页前停止调度，在途页完成后放回队列，
+                  已完成页保留，恢复时跳过）；资源充足 → 只插队，不暂停任何人
+        训练任务：正在排队等卡 → 当前低优 Lease 持有者收到 preempting，checkpoint 后释放（训练以退出码 3 结束，
+                  Airflow 重试即续训）；未在等卡 → 训练进程申请 Lease 时带 allow_preempt
+```
+
+- GPU Lease 的抢占**只在有已批准申请时发生**（`acquire(allow_preempt=…)`），FR-TEN-07（1h 1 次、累计 3 次）审批也不能突破；
+- 实现：`biopulse_core/preemption.py`、`lease.py::preempt_for`、`job_worker/worker.py::_pause`、`biopulse_ml/train/runner.py`。
+
+### 14.3 资源视图
+
+`GET /v1/admin/resources`（前端「资源与调度」）汇总：
+
+| 数据 | 来源 | 开启方式 |
+| :--- | :--- | :--- |
+| GPU 利用率 / 显存 / 温度 / 功耗 | DCGM exporter（Prometheus） | `PROM_URL` |
+| 每个 Pod 的 GPU 分配（含 HAMi gpumem / gpucores、是否独占、设备 UUID） | K8s API | `GPU_K8S_SOURCE=1` + ClusterRole `biopulse-gpu-viewer`（已在 `10-ocsr-api.yaml`） |
+| GPU Lease 持有者与排队 | PG `gpu_leases` / `gpu_lease_waiters` | 默认 |
+| 批处理槽位、按优先级 / 租户的运行与排队、等待时长 | PG `jobs` | 默认 |
+| 在线并发 | 当前 API 实例 | 默认（集群级看 Prometheus `ocsr_inflight_requests`） |
+
+数据源互不影响：任一不可用时页面显示告警，其余照常。
+
+### 14.4 升级已有库
+
+```bash
+PG_DSN=postgresql://... alembic upgrade head      # 29731b668760：jobs/quotas 新列 + preemption_requests
+```

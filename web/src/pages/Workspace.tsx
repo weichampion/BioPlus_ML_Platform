@@ -1,18 +1,19 @@
 // 业务用户工作台：拖入即识别（FR-WEB-01：3 次点击内完成"上传 → 看结果"）
 // 单图 → 同步识别；PDF → 预签名直传 + 异步任务（FR-PROD-01）
 import { useEffect, useMemo, useState } from "react";
-import { Card, Col, Descriptions, List, Row, Select, Space, Spin, Tag, Typography, Upload } from "antd";
+import { Card, Col, Descriptions, List, Row, Select, Space, Spin, Tag, Tooltip, Typography, Upload } from "antd";
 import { InboxOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { api, rawFetch } from "../api/client";
-import type { InferResponse, Job } from "../api/views";
+import type { InferResponse, Job, Priority } from "../api/views";
+import { PageHeader } from "../components/ui";
 import { ErrorBanner } from "../components/QuotaBanner";
 import { JOB_COLORS } from "../components/JobProgress";
 import { PageWithBoxes, ResultList } from "../components/Results";
 import { useTasks } from "../hooks";
 
-async function submitPdf(file: File, task: string): Promise<string> {
+async function submitPdf(file: File, task: string, priority: Priority): Promise<string> {
   const pre = (await api.POST("/v1/uploads/presign", {
     body: { filename: file.name, content_type: file.type || "application/pdf", size: file.size },
   })).data as { upload_id: string; url: string; headers: Record<string, string> };
@@ -21,7 +22,7 @@ async function submitPdf(file: File, task: string): Promise<string> {
   await api.POST("/v1/uploads/{upload_id}/complete", { params: { path: { upload_id: pre.upload_id } } });
   const job = await rawFetch("/v1/jobs", {
     method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": `job-${pre.upload_id}` },
-    body: JSON.stringify({ upload_id: pre.upload_id, task }),
+    body: JSON.stringify({ upload_id: pre.upload_id, task, priority }),
   });
   return ((await job.json()) as { job_id: string }).job_id;
 }
@@ -30,6 +31,7 @@ export default function Workspace() {
   const nav = useNavigate();
   const tasks = useTasks();
   const [task, setTask] = useState<string>("ocsr");
+  const [priority, setPriority] = useState<Priority>("normal");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [result, setResult] = useState<{ res: InferResponse; preview: string; elapsed: string | null } | null>(null);
@@ -46,7 +48,7 @@ export default function Workspace() {
     setBusy(true);
     try {
       if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
-        nav(`/jobs/${await submitPdf(file, task)}`);
+        nav(`/jobs/${await submitPdf(file, task, priority)}`);
         return;
       }
       const form = new FormData();
@@ -67,7 +69,13 @@ export default function Workspace() {
     <Row gutter={24}>
       <Col xs={24} lg={16}>
         <ErrorBanner error={error} />
-        <Card title="识别" extra={<Select value={task} onChange={setTask} options={options} style={{ width: 280 }} />}>
+        <PageHeader title="识别工作台" subtitle="拖入图片即时识别；PDF 自动转为异步任务并进入排队" />
+        <Card title="识别" extra={<Space>
+          <Select value={task} onChange={setTask} options={options} style={{ width: 260 }} />
+          <Tooltip title="只影响 PDF 异步任务的排队顺序；需要「加急」请在任务提交后申请审批">
+            <Select value={priority} onChange={setPriority} style={{ width: 120 }} options={[
+              { value: "low", label: "低优先级" }, { value: "normal", label: "普通" }, { value: "high", label: "高优先级" }]} />
+          </Tooltip></Space>}>
           <Upload.Dragger multiple={false} showUploadList={false} accept="image/*,.pdf"
             beforeUpload={(f) => { handle(f); return false; }} disabled={busy}>
             <p className="ant-upload-drag-icon"><InboxOutlined /></p>

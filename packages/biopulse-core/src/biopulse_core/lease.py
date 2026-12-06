@@ -7,7 +7,8 @@
 - FR-TEN-09：全量训练必须先拿 Lease；拿不到进入等待队列（gpu_lease_waiters），按优先级 + FIFO 授予。
 - FR-TEN-10：Lease 有 TTL + 心跳；`heartbeat_at + 3×TTL` 仍无心跳视为崩溃，自动释放。
 - FR-TEN-11：高优请求把低优 Lease 标记 `preempting`；持有者须在 grace 内 checkpoint 并释放，
-  超过 grace 未释放则强制接管。
+  超过 grace 未释放则强制接管。**抢占需管理员审批**（SPEC §17.7 C-21）：`acquire(allow_preempt=True)`
+  只在作业持有已审批的加急申请时传入；审批时也可直接 `preempt_for()` 让当前持有者让出。
 - FR-TEN-07：同一作业 1h 内最多被抢占 1 次；累计 3 次后变为不可抢占并告警。
 - FR-TEN-12：所有授予/释放写入 gpu_lease_history，供计费与审计。
 """
@@ -112,7 +113,9 @@ class GpuLeaseManager:
 
     # ------------------------------------------------------------------ API
     def acquire(self, gpu_id: str, *, tenant: str, job_id: str, priority: int, ttl: int = 180,
-                preemptible: bool = True) -> LeaseResult:
+                preemptible: bool = True, allow_preempt: bool = False) -> LeaseResult:
+        """allow_preempt：只有持有**已审批**的加急申请时才为 True（SPEC §17.7 C-21）；
+        否则高优作业也只排队，不会自动抢占正在训练的作业。"""
         now = self.clock()
         with self.engine.begin() as conn:
             row = self._lock_row(conn, gpu_id)
@@ -147,22 +150,50 @@ class GpuLeaseManager:
                 self._enqueue(conn, gpu_id, job_id, tenant, priority)
                 return LeaseResult("preempting", gpu_id, row["job_id"], "waiting holder checkpoint")
 
-            if row["preemptible"] and row["priority"] < priority:
-                count, last = self.preemption_stats(conn, row["job_id"])
-                if count >= MAX_PREEMPTIONS_TOTAL:
-                    conn.execute(update(gpu_leases).where(gpu_leases.c.gpu_id == gpu_id)
-                                 .values(preemptible=False))
-                    self.on_alert("preemption_limit", {"job_id": row["job_id"], "count": count})
-                elif last is not None and now - last < PREEMPT_COOLDOWN:
-                    pass  # 1h 内已被抢占过一次（FR-TEN-07）
-                else:
-                    conn.execute(update(gpu_leases).where(gpu_leases.c.gpu_id == gpu_id).values(
-                        state="preempting", preempted_by=job_id, preempt_deadline=now + self.grace))
+            if allow_preempt and row["priority"] < priority:
+                refused = self._mark_preempting(conn, row, gpu_id, job_id, now)
+                if refused is None:
                     self._enqueue(conn, gpu_id, job_id, tenant, priority)
                     return LeaseResult("preempting", gpu_id, row["job_id"], "holder notified")
 
             self._enqueue(conn, gpu_id, job_id, tenant, priority)
             return LeaseResult("busy", gpu_id, row["job_id"])
+
+    def _mark_preempting(self, conn: Connection, row, gpu_id: str, job_id: str, now) -> str | None:
+        """把持有者标记为 preempting。返回 None 表示成功，否则返回拒绝原因（FR-TEN-07）。"""
+        if not row["preemptible"]:
+            return "holder_not_preemptible"
+        count, last = self.preemption_stats(conn, row["job_id"])
+        if count >= MAX_PREEMPTIONS_TOTAL:
+            conn.execute(update(gpu_leases).where(gpu_leases.c.gpu_id == gpu_id).values(preemptible=False))
+            self.on_alert("preemption_limit", {"job_id": row["job_id"], "count": count})
+            return "preemption_limit_reached"
+        if last is not None and now - last < PREEMPT_COOLDOWN:
+            return "preempted_within_last_hour"
+        conn.execute(update(gpu_leases).where(gpu_leases.c.gpu_id == gpu_id).values(
+            state="preempting", preempted_by=job_id, preempt_deadline=now + self.grace))
+        return None
+
+    def preempt_for(self, gpu_id: str, job_id: str) -> LeaseResult:
+        """审批通过时调用：让 gpu_id 当前持有者为 job_id 让出（持有者 checkpoint 后 release）。"""
+        now = self.clock()
+        with self.engine.begin() as conn:
+            row = self._lock_row(conn, gpu_id)
+            if row is None:
+                return LeaseResult("free", gpu_id, None, "no holder; requester can acquire directly")
+            if row["job_id"] == job_id:
+                return LeaseResult("held", gpu_id, job_id)
+            if row["state"] == "preempting":
+                return LeaseResult("preempting", gpu_id, row["job_id"], "already preempting")
+            refused = self._mark_preempting(conn, row, gpu_id, job_id, now)
+            if refused:
+                return LeaseResult("refused", gpu_id, row["job_id"], refused)
+            return LeaseResult("preempting", gpu_id, row["job_id"], "holder notified")
+
+    def waiting_gpu(self, job_id: str) -> str | None:
+        with self.engine.connect() as conn:
+            return conn.execute(select(gpu_lease_waiters.c.gpu_id).where(
+                gpu_lease_waiters.c.job_id == job_id)).scalar()
 
     def heartbeat(self, gpu_id: str, job_id: str) -> str:
         """返回 ok / preempting / lost。preempting 表示持有者须 checkpoint 后 release。"""

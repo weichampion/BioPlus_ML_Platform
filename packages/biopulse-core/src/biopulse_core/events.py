@@ -29,6 +29,7 @@ TOPIC_DRIFT = "biopulse.drift.v1"
 TOPIC_DLQ = "biopulse.dlq.v1"
 TOPIC_TRAINING = "biopulse.training.v1"
 TOPIC_RELEASE = "biopulse.release.v1"
+TOPIC_SCHEDULING = "biopulse.scheduling.v1"   # 加急申请 / 审批 / 暂停 / 恢复
 
 # SPEC §7.4：分区 / 保留（供 rpk 建 topic 与文档引用）
 TOPICS: dict[str, dict] = {
@@ -40,6 +41,7 @@ TOPICS: dict[str, dict] = {
     TOPIC_DLQ: {"partitions": 3, "retention": "14d", "key": "original"},
     TOPIC_TRAINING: {"partitions": 3, "retention": "30d", "key": "training_job_id"},
     TOPIC_RELEASE: {"partitions": 3, "retention": "30d", "key": "release_id"},
+    TOPIC_SCHEDULING: {"partitions": 3, "retention": "30d", "key": "request_id"},
 }
 
 

@@ -3,6 +3,19 @@ apiVersion: v1
 kind: ServiceAccount
 metadata: {name: ocsr-api, namespace: bp-online}
 ---
+# 管理端"资源使用状况"（C-22）：只读 nodes / pods，用于展示 GPU（含 HAMi gpumem/gpucores）的分配
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: biopulse-gpu-viewer}
+rules:
+  - {apiGroups: [""], resources: ["nodes", "pods"], verbs: ["get", "list"]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: biopulse-gpu-viewer}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: biopulse-gpu-viewer}
+subjects: [{kind: ServiceAccount, name: ocsr-api, namespace: bp-online}]
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -31,6 +44,9 @@ spec:
           env:
             - {name: MOCK_INFERENCE, value: "0"}
             - {name: TRITON_URL, value: "triton-ocsr.bp-online:8001"}
+            - {name: JOB_MAX_RUNNING, value: "8"}                 # 调度：全局批处理槽位（与 worker 一致）
+            - {name: GPU_K8S_SOURCE, value: "1"}                  # 资源视图：读 K8s/HAMi 分配
+            - {name: PROM_URL, value: "http://kube-prometheus-stack-prometheus.bp-observability:9090"}   # DCGM
           resources:
             requests: {cpu: "1", memory: 1Gi}
             limits: {cpu: "2", memory: 2Gi}

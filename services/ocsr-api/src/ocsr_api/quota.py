@@ -49,6 +49,8 @@ class TenantQuota:
     interactive_burst: int = 40
     batch_rps: int = 5
     daily_pages: int = 20_000
+    max_concurrent_jobs: int = 2        # 同时运行的异步任务（调度器执行，C-20）
+    max_queued_jobs: int = 50           # 排队上限：超过即 429 背压
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,8 @@ class QuotaService:
             with self.engine.connect() as conn:
                 row = conn.execute(select(quotas).where(quotas.c.tenant_id == tenant)).mappings().first()
             if row:
-                q = TenantQuota(row["interactive_rps"], row["interactive_burst"], row["batch_rps"], row["daily_pages"])
+                q = TenantQuota(row["interactive_rps"], row["interactive_burst"], row["batch_rps"], row["daily_pages"],
+                                row["max_concurrent_jobs"], row["max_queued_jobs"])
         except Exception:  # noqa: BLE001 - PG 不可用用默认值（SPEC §13.1）
             log.warning("quota lookup failed; using defaults", exc_info=True)
         self._cache[tenant] = (time.monotonic(), q)

@@ -20,10 +20,11 @@ import uuid
 from dataclasses import dataclass
 
 from biopulse_core.db import utcnow
-from biopulse_core.events import TOPIC_DLQ
+from biopulse_core.events import TOPIC_DLQ, TOPIC_SCHEDULING
+from biopulse_core.scheduling import JobScheduler, SchedulerConfig
 from biopulse_core.schema import job_pages, jobs, webhooks
 from biopulse_core.storage import content_key, parse_uri
-from sqlalchemy import and_, insert, or_, select, update
+from sqlalchemy import and_, insert, select, update
 
 from . import pdf
 from .inferencer import PageError
@@ -41,6 +42,7 @@ class WorkerConfig:
     retry_base_s: float = 0.5
     gpu_tokens: int = 8                 # 全局批处理并发上限（跨 worker）
     dpi: int = 200
+    capacity: int = 8                   # 全局同时运行的异步任务数（调度槽位，SPEC §17.7 C-20）
 
 
 class RedisSemaphore:
@@ -69,42 +71,32 @@ class RedisSemaphore:
 
 class JobWorker:
     def __init__(self, *, engine, store, redis_client, bus, inferencer, config: WorkerConfig | None = None,
-                 http_client=None, sleep=time.sleep) -> None:
+                 http_client=None, sleep=time.sleep, scheduler: JobScheduler | None = None) -> None:
         self.engine, self.store, self.redis, self.bus = engine, store, redis_client, bus
         self.infer = inferencer
         self.cfg = config or WorkerConfig()
         self.tokens = RedisSemaphore(redis_client, "gpu_tokens:batch", self.cfg.gpu_tokens)
         self.http_client = http_client
         self.sleep = sleep
+        self.scheduler = scheduler or JobScheduler(engine, SchedulerConfig(capacity=self.cfg.capacity,
+                                                                           lease_s=self.cfg.lease_s))
 
     # ------------------------------------------------------------------ 领取
     def claim(self) -> dict | None:
-        now = utcnow()
-        free = or_(jobs.c.locked_until.is_(None), jobs.c.locked_until < now)
-        with self.engine.begin() as conn:
-            q = select(jobs.c.job_id).where(jobs.c.status.in_(["queued", "running"]), free) \
-                .order_by(jobs.c.created_at).limit(1)
-            if conn.dialect.name != "sqlite":
-                q = q.with_for_update(skip_locked=True)
-            jid = conn.execute(q).scalar()
-            if jid is None:
-                return None
-            res = conn.execute(update(jobs).where(jobs.c.job_id == jid, free).values(
-                status="running", locked_by=self.cfg.owner, locked_until=now + dt.timedelta(seconds=self.cfg.lease_s),
-                attempt=jobs.c.attempt + 1))
-            if res.rowcount != 1:
-                return None
-            conn.execute(update(jobs).where(jobs.c.job_id == jid, jobs.c.started_at.is_(None)).values(started_at=now))
-            return dict(conn.execute(select(jobs).where(jobs.c.job_id == jid)).mappings().first())
+        """优先级 + 租户公平 + 容量（biopulse_core.scheduling）；崩溃任务优先回收。"""
+        return self.scheduler.claim(self.cfg.owner)
 
     def _renew(self, job_id: str) -> None:
         with self.engine.begin() as conn:
             conn.execute(update(jobs).where(jobs.c.job_id == job_id, jobs.c.locked_by == self.cfg.owner).values(
                 locked_until=utcnow() + dt.timedelta(seconds=self.cfg.lease_s)))
 
-    def _cancel_requested(self, job_id: str) -> bool:
+    def _flags(self, job_id: str) -> tuple[bool, bool]:
+        """(取消, 暂停) 标记：每调度一页前检查（FR-JOB-03 / C-21）。"""
         with self.engine.connect() as conn:
-            return bool(conn.execute(select(jobs.c.cancel_requested).where(jobs.c.job_id == job_id)).scalar())
+            row = conn.execute(select(jobs.c.cancel_requested, jobs.c.preempt_requested)
+                               .where(jobs.c.job_id == job_id)).first()
+        return (bool(row[0]), bool(row[1])) if row else (False, False)
 
     def _done_pages(self, job_id: str) -> dict[int, dict]:
         with self.engine.connect() as conn:
@@ -141,19 +133,36 @@ class JobWorker:
         todo = [i for i in range(total) if done.get(i, {}).get("status") != "done"]
         sem = asyncio.Semaphore(self.cfg.max_inflight_pages)
         canceled = asyncio.Event()
+        paused = asyncio.Event()
 
         async def one(page_no: int) -> None:
             async with sem:
-                if canceled.is_set():
+                if canceled.is_set() or paused.is_set():
                     return
-                if await asyncio.to_thread(self._cancel_requested, jid):   # FR-JOB-03
+                cancel, pause = await asyncio.to_thread(self._flags, jid)
+                if cancel:                                   # FR-JOB-03
                     canceled.set()
+                    return
+                if pause:                                    # 被审批过的加急任务抢占：停止调度新页
+                    paused.set()
                     return
                 await self._page(job, data, page_no)
                 await asyncio.to_thread(self._renew, jid)
 
         await asyncio.gather(*(one(i) for i in todo))
+        if paused.is_set() and not canceled.is_set():
+            await asyncio.to_thread(self._pause, job)
+            return
         await asyncio.to_thread(self._finish, job, total, canceled.is_set())
+
+    def _pause(self, job: dict) -> None:
+        """在途页已完成并记账；任务放回队列，已完成页在恢复时跳过（FR-JOB-01）。"""
+        with self.engine.begin() as conn:
+            conn.execute(update(jobs).where(jobs.c.job_id == job["job_id"]).values(
+                status="queued", preempt_requested=False, paused_count=jobs.c.paused_count + 1,
+                last_paused_at=utcnow(), locked_by=None, locked_until=None))
+        self.bus.publish(TOPIC_SCHEDULING, job["job_id"], {"event": "job.paused", "job_id": job["job_id"],
+                                                           "tenant": job["tenant"]})
 
     async def _page(self, job: dict, data: bytes, page_no: int) -> None:
         jid = job["job_id"]

@@ -39,3 +39,48 @@ export interface Release {
   steps?: { step: string; status: string; attempt: number; output: any; error: string | null; started_at: string; finished_at: string | null }[];
   events?: { id: number; event: string; actor: string; payload: any; created_at: string }[];
 }
+
+// ---- 调度 / 加急 / 资源（C-20/21/22）
+export type Priority = "low" | "normal" | "high" | "urgent";
+export interface QueueInfo {
+  capacity: number; running: number; tenant_running: number; tenant_limit: number;
+  position: number | null; ahead: number; blocked_by?: "capacity" | "tenant_limit" | null;
+}
+export interface JobScheduling { paused_count: number; pause_reason: string | null; last_paused_at: string | null; pausing: boolean }
+export interface JobWithQueue extends Job { priority: Priority; scheduling: JobScheduling; queue?: QueueInfo | null }
+export interface MyQueue {
+  tenant: string; limits: { max_concurrent_jobs: number; max_queued_jobs: number };
+  cluster: { capacity: number; running: number; queued: number };
+  jobs: { job_id: string; status: string; priority: Priority; task_name: string; created_at: string; paused_count: number;
+          pages_done: number; pages_total: number | null; queue?: QueueInfo }[];
+  training_jobs: { training_job_id: string; status: string; task_name: string;
+                   waiting_gpu?: { gpu_id: string; position: number; holder: string }; holding_gpu?: string }[];
+}
+export interface PreemptionRequest {
+  request_id: string; tenant: string; target_kind: "job" | "training_job"; target_id: string; reason: string;
+  status: "pending" | "approved" | "executed" | "rejected" | "cancelled"; requested_by: string;
+  decided_by: string | null; decision_note: string | null; victims: { kind: string; id: string; tenant?: string; priority?: string; gpu?: string }[] | null;
+  assessment: Record<string, any> | null; created_at: string; decided_at: string | null; executed_at: string | null;
+}
+export interface GpuDevice { node: string; index: string; model: string; uuid: string; util_pct: number | null;
+  mem_used_mb: number | null; mem_total_mb: number | null; temp_c: number | null; power_w: number | null; source: string }
+export interface GpuNode { node: string; model: string; gpus: number; allocatable_gpus: number; role: string; allocated: Record<string, number> }
+export interface GpuAllocation { node: string; namespace: string; pod: string; phase: string; priority_class: string;
+  tenant: string; workload: string; gpu: number; gpumem_mb: number | null; gpumem_pct: number | null; gpucores: number | null;
+  exclusive: boolean; devices: string[] }
+export interface Lease { gpu_id: string; tenant: string; job_id: string; priority: number; state: string; preemptible: boolean;
+  heartbeat_at: string; acquired_at: string; preempted_by: string | null;
+  waiters: { job_id: string; tenant: string; priority: number; enqueued_at: string }[] }
+export interface SchedulerSnapshot { capacity: number; running: number; queued: number; utilization: number | null;
+  running_by_priority: Record<string, number>; queued_by_priority: Record<string, number>; oldest_wait_s: number; pausing: number;
+  tenants: { tenant: string; running: number; queued: number; paused: number; limit: number }[];
+  running_jobs: { job_id: string; tenant: string; priority: Priority; started_at: string; preempt_requested: boolean;
+                  pages_done: number; pages_total: number | null; task_name: string }[] }
+export interface Resources {
+  as_of: string;
+  gpu: { devices: GpuDevice[]; nodes: GpuNode[]; allocations: GpuAllocation[]; sources: string[]; errors: { source: string; error: string }[] };
+  leases: Lease[]; scheduler: SchedulerSnapshot;
+  jobs_24h: { finished: number; by_status: Record<string, number>; wait_p50_s: number | null; wait_p95_s: number | null };
+  training_jobs: Record<string, number>; inference: { inflight: Record<string, number>; limits: Record<string, number> };
+  preemptions: { pending: number };
+}

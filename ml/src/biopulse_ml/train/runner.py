@@ -51,12 +51,14 @@ class TrainingRunner:
                  save_fn: Callable[[Path, int], None], load_fn: Callable[[Path], int],
                  gpu_id: str = "3090", priority: int = 5000, ttl_s: int = 180, preemptible: bool = True,
                  checkpoint_every: int = 1000, wait_s: float = 3600, poll_s: float = 15,
-                 install_signal_handlers: bool = True) -> None:
+                 install_signal_handlers: bool = True,
+                 allow_preempt: Callable[[], bool] = lambda: False) -> None:
         self.job_id, self.tenant, self.leases = job_id, tenant, leases
         self.ckpt_dir = Path(ckpt_dir)
         self.save_fn, self.load_fn = save_fn, load_fn
         self.gpu_id, self.priority, self.ttl_s, self.preemptible = gpu_id, priority, ttl_s, preemptible
         self.checkpoint_every = checkpoint_every
+        self.allow_preempt = allow_preempt          # 有已审批的加急申请时才允许抢占（SPEC §17.7 C-21）
         self.wait_s, self.poll_s = wait_s, poll_s
         self._stop = threading.Event()
         self._preempt = threading.Event()
@@ -69,7 +71,8 @@ class TrainingRunner:
         deadline = time.monotonic() + self.wait_s
         while True:
             r = self.leases.acquire(self.gpu_id, tenant=self.tenant, job_id=self.job_id, priority=self.priority,
-                                    ttl=self.ttl_s, preemptible=self.preemptible)
+                                    ttl=self.ttl_s, preemptible=self.preemptible,
+                                    allow_preempt=bool(self.allow_preempt()))
             if r.granted:
                 break
             if time.monotonic() > deadline:

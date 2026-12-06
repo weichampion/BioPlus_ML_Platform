@@ -58,7 +58,8 @@ def main() -> None:  # pragma: no cover - 进程入口
     worker = JobWorker(engine=engine, store=store, redis_client=redis_client, bus=bus, inferencer=inferencer,
                        config=WorkerConfig(owner=owner,
                                            max_inflight_pages=int(os.environ.get("MAX_INFLIGHT_PAGES", "4")),
-                                           gpu_tokens=int(os.environ.get("GPU_QUEUE_TOKENS", "8"))))
+                                           gpu_tokens=int(os.environ.get("GPU_QUEUE_TOKENS", "8")),
+                                           capacity=int(os.environ.get("JOB_MAX_RUNNING", "8"))))
 
     async def loop():
         while True:

@@ -7,6 +7,7 @@ import { api } from "../api/client";
 import { describeError } from "../api/errors";
 import { hasRole, useAuth } from "../auth";
 import { useTasks } from "../hooks";
+import { ExpediteButton } from "../components/Expedite";
 
 interface DatasetRow { dataset_id: string; version: string; task_type: string; task_spec: string; iceberg_snapshot: number;
   split_version: string; manifest_sha256: string; counts: Record<string, number>; gate_passed: boolean;
@@ -107,6 +108,8 @@ export default function Datasets() {
           { title: "状态", dataIndex: "status", render: (s: string) => <Tag color={TJ_COLOR[s]}>{s}</Tag> },
           { title: "编排", dataIndex: "orchestrator_ref" }, { title: "优先级", dataIndex: "priority" },
           { title: "提交", dataIndex: "created_at", render: (t: string) => new Date(t).toLocaleString() },
+          { title: "", render: (_: unknown, t: TrainingJob) => canBuild && ["queued", "running"].includes(t.status)
+            && <ExpediteButton kind="training_job" id={t.training_job_id} /> },
         ]} />
       </Card>
       {open && <DatasetDrawer version={open} onClose={() => setOpen(null)} />}

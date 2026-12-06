@@ -71,10 +71,12 @@ def test_lease_expiry_after_3x_ttl(leases):
 
 
 def test_preemption_protocol(leases):
-    """FR-TEN-11 / FR-TEN-07。"""
+    """FR-TEN-11 / FR-TEN-07；抢占需审批（C-21）：没有 allow_preempt 时高优作业只排队。"""
     mgr, clock, alerts = leases
     mgr.acquire("3090", tenant="a", job_id="low", priority=4000)
-    r = mgr.acquire("3090", tenant="b", job_id="high", priority=5000)
+    assert mgr.acquire("3090", tenant="b", job_id="high", priority=5000).state == "busy"
+    assert mgr.heartbeat("3090", "low") == "ok"                            # 未审批：持有者不受影响
+    r = mgr.acquire("3090", tenant="b", job_id="high", priority=5000, allow_preempt=True)
     assert r.state == "preempting" and r.holder_job == "low"
     assert mgr.heartbeat("3090", "low") == "preempting"
     assert mgr.release("3090", "low")                                     # 持有者 checkpoint 后释放
@@ -82,11 +84,11 @@ def test_preemption_protocol(leases):
     mgr.release("3090", "high")
     # 1h 内同一作业不再被抢占
     mgr.acquire("3090", tenant="a", job_id="low", priority=4000)
-    assert mgr.acquire("3090", tenant="b", job_id="high2", priority=5000).state == "busy"
+    assert mgr.acquire("3090", tenant="b", job_id="high2", priority=5000, allow_preempt=True).state == "busy"
     # grace 超时强制接管
     clock.advance(hours=2)
     mgr.heartbeat("3090", "low")
-    assert mgr.acquire("3090", tenant="b", job_id="high2", priority=5000).state == "preempting"
+    assert mgr.acquire("3090", tenant="b", job_id="high2", priority=5000, allow_preempt=True).state == "preempting"
     clock.advance(seconds=121)
     assert mgr.acquire("3090", tenant="b", job_id="high2", priority=5000).state == "acquired"
     assert "preempt_grace_exceeded" in alerts
@@ -99,14 +101,15 @@ def test_preemption_limit_makes_job_unpreemptible(leases):
     mgr, clock, alerts = leases
     for i in range(3):
         mgr.acquire("3090", tenant="a", job_id="victim", priority=1000)
-        assert mgr.acquire("3090", tenant="b", job_id=f"h{i}", priority=5000).state == "preempting"
+        assert mgr.acquire("3090", tenant="b", job_id=f"h{i}", priority=5000, allow_preempt=True).state == "preempting"
         mgr.release("3090", "victim")
         mgr.acquire("3090", tenant="b", job_id=f"h{i}", priority=5000)
         mgr.release("3090", f"h{i}")
         clock.advance(hours=2)
     mgr.acquire("3090", tenant="a", job_id="victim", priority=1000)
-    assert mgr.acquire("3090", tenant="b", job_id="h9", priority=5000).state == "busy"
+    assert mgr.acquire("3090", tenant="b", job_id="h9", priority=5000, allow_preempt=True).state == "busy"
     assert "preemption_limit" in alerts
+    assert mgr.preempt_for("3090", "h9").state == "refused"                # 审批也不能突破 FR-TEN-07
 
 
 def ref(rid, ver):

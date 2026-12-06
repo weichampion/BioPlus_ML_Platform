@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from biopulse_core.config import Settings, env_int
 from biopulse_core.db import make_engine
-from biopulse_core.events import AsyncPublisher, EventBus, make_event_bus
+from biopulse_core.events import TOPIC_SCHEDULING, AsyncPublisher, EventBus, make_event_bus
 from biopulse_core.lease import GpuLeaseManager
+from biopulse_core.preemption import PreemptionService
 from biopulse_core.redisx import make_redis
+from biopulse_core.resources import sources_from_env
+from biopulse_core.scheduling import JobScheduler, SchedulerConfig
 from biopulse_core.storage import ObjectStore, make_object_store
 from biopulse_tasks import get_plugin
 from biopulse_tasks.repo import TaskSpecRepository
@@ -47,6 +50,9 @@ class AppState:
     leases: GpuLeaseManager
     controller_client: object | None = None
     airflow: object | None = None             # AirflowClient；未配置 AIRFLOW_URL 时为 None（只发事件）
+    scheduler: JobScheduler | None = None     # 异步任务排队（C-20）
+    preemptions: PreemptionService | None = None   # 加急 / 抢占审批（C-21）
+    gpu_sources: list = field(default_factory=list)   # 管理端 GPU 可见性数据源
 
     def close(self) -> None:
         self.routes.stop()
@@ -81,8 +87,14 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
               "batch": env_int("MAX_INFLIGHT_BATCH", 32)}
     orch = Orchestrator(specs=specs, backend=backend, routes=routes, cache=cache, publisher=publisher, spool=spool,
                         mock=settings.mock_inference, limits=limits)
+    leases = GpuLeaseManager(engine)
+    scheduler = JobScheduler(engine, SchedulerConfig(capacity=int(os.environ.get("JOB_MAX_RUNNING", "8"))))
+    preemptions = PreemptionService(engine, scheduler, leases,
+                                    publish=lambda key, payload: publisher.publish_nowait(TOPIC_SCHEDULING, key,
+                                                                                          payload))
     return AppState(settings=settings, engine=engine, redis=redis_client, bus=bus, publisher=publisher, store=store,
                     specs=specs, auth=Authenticator(settings, engine), quota=QuotaService(redis_client, engine),
                     idem=IdempotencyStore(redis_client), cache=cache, routes=routes, orchestrator=orch, spool=spool,
-                    leases=GpuLeaseManager(engine), controller_client=controller_client,
-                    airflow=make_airflow_client() if airflow is _UNSET else airflow)
+                    leases=leases, controller_client=controller_client,
+                    airflow=make_airflow_client() if airflow is _UNSET else airflow,
+                    scheduler=scheduler, preemptions=preemptions, gpu_sources=sources_from_env())

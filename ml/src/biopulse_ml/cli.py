@@ -26,6 +26,8 @@ from biopulse_core.config import Settings
 from biopulse_core.datasets import DatasetCatalog
 from biopulse_core.db import make_engine, utcnow
 from biopulse_core.lease import GpuLeaseManager
+from biopulse_core.preemption import PreemptionService
+from biopulse_core.scheduling import JobScheduler
 from biopulse_core.schema import training_jobs, training_runs
 from biopulse_core.storage import make_object_store, parse_uri, upload_dir
 from biopulse_tasks import get_plugin
@@ -114,11 +116,15 @@ def cmd_train(args, env: Env) -> int:
     tracker.log_params({"recipe": recipe.name, "dataset_version": ds.version, "seed": seed,
                         **cfg.get("hyperparams", {})})
     tracker.set_tags({"training_run_id": args.run_id, "task": spec.name})
-    leases = NoLease() if args.gpu == "none" else GpuLeaseManager(env.db)
+    lease_db = GpuLeaseManager(env.db)
+    leases = NoLease() if args.gpu == "none" else lease_db
+    approvals = PreemptionService(env.db, JobScheduler(env.db), lease_db)   # 审批状态查询（C-21）
+    target = args.training_job_id or args.run_id
     runner = TrainingRunner(job_id=args.run_id, tenant=args.tenant, leases=leases, ckpt_dir=run_dir / "checkpoints",
                             save_fn=lambda p, s: None, load_fn=lambda p: 0, gpu_id=args.gpu,
                             priority=PRIORITY.get(args.priority, 5000), preemptible=args.priority != "batch",
-                            wait_s=args.lease_wait_s, install_signal_handlers=args.signals)
+                            wait_s=args.lease_wait_s, install_signal_handlers=args.signals,
+                            allow_preempt=lambda: approvals.is_approved("training_job", target))
     _job_status(env, args.training_job_id, "running")
     with env.db.begin() as conn:
         if conn.execute(select(training_runs.c.training_run_id).where(

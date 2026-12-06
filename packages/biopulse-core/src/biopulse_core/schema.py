@@ -55,6 +55,9 @@ quotas = Table(
     Column("batch_rps", Integer, nullable=False, server_default="5"),
     Column("daily_pages", Integer, nullable=False, server_default="20000"),
     Column("gpu_hours_month", Float, nullable=False, server_default="200"),
+    # 异步任务排队（SPEC §17.7 C-20）：同时运行上限 / 排队上限（超过即 429 背压）
+    Column("max_concurrent_jobs", Integer, nullable=False, server_default="2"),
+    Column("max_queued_jobs", Integer, nullable=False, server_default="50"),
 )
 
 api_keys = Table(
@@ -203,9 +206,16 @@ jobs = Table(
     _ts("created_at", default_now=True),
     _ts("started_at"),
     _ts("finished_at"),
+    # 调度（C-20/C-21）：priority ∈ low/normal/high/urgent；urgent 只能经管理员审批的加急申请获得
+    Column("priority", Text, nullable=False, server_default="normal"),
+    Column("preempt_requested", Boolean, nullable=False, server_default="0"),
+    Column("paused_count", Integer, nullable=False, server_default="0"),
+    Column("pause_reason", Text),
+    _ts("last_paused_at"),
     UniqueConstraint("tenant", "idempotency_key", name="uq_jobs_tenant_idem"),
 )
 Index("idx_jobs_status_created", jobs.c.status, jobs.c.created_at)
+Index("idx_jobs_status_priority", jobs.c.status, jobs.c.priority)
 Index("idx_jobs_tenant_created", jobs.c.tenant, jobs.c.created_at)
 
 job_pages = Table(
@@ -399,6 +409,30 @@ gpu_lease_waiters = Table(
     _ts("enqueued_at", default_now=True),
     PrimaryKeyConstraint("gpu_id", "job_id"),
 )
+
+# ---------------------------------------------------------------------------
+# 抢占审批（SPEC §17.7 C-21）：用户申请加急 → 管理员审批 → 资源不足时暂停低优任务
+# ---------------------------------------------------------------------------
+preemption_requests = Table(
+    "preemption_requests", metadata,
+    Column("request_id", Text, primary_key=True),
+    Column("tenant", Text, nullable=False),
+    Column("target_kind", Text, nullable=False),          # job | training_job
+    Column("target_id", Text, nullable=False),
+    Column("requested_priority", Text, nullable=False, server_default="urgent"),
+    Column("reason", Text, nullable=False),
+    Column("status", Text, nullable=False),               # pending/approved/executed/rejected/cancelled
+    Column("requested_by", Text, nullable=False),
+    Column("decided_by", Text),
+    Column("decision_note", Text),
+    Column("victims", JsonType),                          # 被暂停 / 被要求让出的任务
+    Column("assessment", JsonType),                       # 审批时的资源快照
+    _ts("created_at", default_now=True),
+    _ts("decided_at"),
+    _ts("executed_at"),
+)
+Index("idx_preempt_status_created", preemption_requests.c.status, preemption_requests.c.created_at)
+Index("idx_preempt_target", preemption_requests.c.target_kind, preemption_requests.c.target_id)
 
 # ---------------------------------------------------------------------------
 # Transactional outbox（SPEC §9.3 P1：训练与 metrics 同事务写，Controller 轮询）

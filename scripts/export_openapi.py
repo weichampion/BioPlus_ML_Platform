@@ -17,8 +17,22 @@ from ocsr_api.app import create_app
 OUT = Path(__file__).resolve().parents[1] / "services" / "ocsr-api" / "openapi.yaml"
 
 
+def _normalize(node):
+    """抹平 FastAPI 版本差异：文件字段有的版本输出 `format: binary`，有的只输出 `contentMediaType`。
+    统一保留 contentMediaType（OpenAPI 3.1 写法），让 --check 不随依赖版本翻转。"""
+    if isinstance(node, dict):
+        if "contentMediaType" in node and node.get("format") == "binary":
+            node.pop("format")
+        for v in node.values():
+            _normalize(v)
+    elif isinstance(node, list):
+        for v in node:
+            _normalize(v)
+    return node
+
+
 def render() -> str:
-    spec = create_app(Settings()).openapi()
+    spec = _normalize(create_app(Settings()).openapi())
     spec["servers"] = [{"url": "http://localhost:8080", "description": "local"},
                        {"url": "http://ocsr-api.bp-online.svc.cluster.local:8080", "description": "cluster"}]
     spec.setdefault("components", {})["securitySchemes"] = {

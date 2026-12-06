@@ -1886,6 +1886,9 @@ DDL 示例：`reference/release/schema.sql`。核心表：
 | C-17 | 训练导出上传到 `mlflow` 桶 `runs/{task}/{run_id}/export-{digest}/`，`source_uri` 可为对象存储前缀，release-controller 下载后打包 | 训练与控制器在不同命名空间；FR-TRAIN-03 训练不得写 models 桶 |
 | C-18 | 开发后端：`MODEL_SERVER=onnx-local`（控制器）/ `INFERENCE_BACKEND=onnx-local`（API）用 onnxruntime 直接服务仓库中的 ONNX 模型 | 无 GPU/Triton 时也能真实走完"训练 → 发布 → 推理" |
 | C-19 | 训练入口统一为 `python -m biopulse_ml.cli {data-gate,train,evaluate,export}`，recipe 由训练配置 `recipe` 字段选择 | §8.2 工作流各阶段的可执行契约 |
+| C-20 | **异步任务排队**：优先级 `low/normal/high/urgent`（`urgent` 只能经审批获得）；调度顺序 = 优先级 → 租户当前运行数（公平）→ 提交时间；全局批处理槽位 `JOB_MAX_RUNNING`；每租户 `quotas.max_concurrent_jobs`（默认 2，urgent 不受限）与 `max_queued_jobs`（默认 50，超出返回 429 `queue_full`）；`GET /v1/jobs/{id}` 返回 `queue`（位置 / 阻塞原因），新增 `GET /v1/queue` | 用户同时提交过多任务时需要可见、公平、有背压的排队（FR-ARCH-03 的细化） |
+| C-21 | **审批式抢占**：`POST /v1/preemptions`（用户对自己的任务申请加急）→ 管理员 / SRE 查看评估（`/assessment`）后 `approve` / `reject`（申请人不能审批自己的申请）。批准后任务升为 `urgent`；**仅当资源不足**时：异步任务 → 暂停 1 个更低优先级的运行中任务（页间暂停，进度保留，自动恢复）；训练任务 → 让低优 GPU Lease 持有者 checkpoint 后让出。**FR-TEN-11 变更**：Lease 抢占不再自动发生，必须持有已批准的申请（`allow_preempt`）；FR-TEN-07 的次数限制审批也不能突破。新增表 `preemption_requests`、事件 `biopulse.scheduling.v1` | 高优任务在资源不足时优先处理，同时避免无审批的随意抢占 |
+| C-22 | **管理端资源视图** `GET /v1/admin/resources`：GPU 实际使用（Prometheus/DCGM）、分配（K8s API，含 HAMi `gpumem/gpucores` 与独占）、GPU Lease 与排队、批处理调度快照、在线并发、待审批数；ocsr-api 需只读 `nodes/pods` 的 ClusterRole | FR-PROD-07：SRE 能看到 GPU 使用、排队、抢占 |
 | C-13 | 门禁层命名 `G1_export / G2_runtime / G3_perf / G4_quality / G5_classification`；G3 指标写入 `gates/metrics/`（不进 manifest） | §9.4 层名落地；保证门禁后制品 hash 不变 |
 
 ---

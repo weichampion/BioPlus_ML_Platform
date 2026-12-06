@@ -14,6 +14,7 @@ from biopulse_core.audit import write_audit
 from biopulse_core.errors import ApiError
 from biopulse_core.events import TOPIC_JOB_CREATED
 from biopulse_core.ids import new_id
+from biopulse_core.scheduling import USER_PRIORITIES
 from biopulse_core.schema import jobs, webhooks
 from biopulse_core.storage import content_key, parse_uri
 from biopulse_tasks import get_plugin
@@ -56,6 +57,10 @@ def job_view(row: dict) -> dict:
         "error": {"code": row["error_code"], "message": row["error_message"]} if row["error_code"] else None,
         "results_url": f"/v1/jobs/{row['job_id']}/results" if done else None,
         "poll_url": f"/v1/jobs/{row['job_id']}",
+        "priority": row.get("priority") or "normal",
+        "scheduling": {"paused_count": int(row.get("paused_count") or 0), "pause_reason": row.get("pause_reason"),
+                       "last_paused_at": iso(row.get("last_paused_at")),
+                       "pausing": bool(row.get("preempt_requested"))},
     }
 
 
@@ -72,6 +77,16 @@ class CreateJobJson(BaseModel):
     task: str = "ocsr"
     options: dict = Field(default_factory=dict)
     webhook_url: HttpUrl | None = None
+    priority: str = "normal"
+
+
+def check_priority(priority: str) -> str:
+    """用户可选 low / normal / high；urgent 只能通过加急申请经管理员审批获得（C-21）。"""
+    if priority == "urgent":
+        raise ApiError("forbidden", "urgent priority requires an approved expedite request (POST /v1/preemptions)")
+    if priority not in USER_PRIORITIES:
+        raise ApiError("invalid_request", f"priority must be one of {list(USER_PRIORITIES)}")
+    return priority
 
 
 @router.post("/v1/jobs", status_code=202)
@@ -79,8 +94,13 @@ async def create_job(request: Request, idempotency_key: str | None = Header(defa
                      p: Principal = Depends(principal), st: AppState = Depends(get_state)):
     """multipart（file + task + options）或 JSON（upload_id，来自预签名直传）。"""
     st.quota.enforce_rate(p.tenant, "batch")
-    if st.quota.pages_used(p.tenant) >= st.quota.quota(p.tenant).daily_pages:
+    q = st.quota.quota(p.tenant)
+    if st.quota.pages_used(p.tenant) >= q.daily_pages:
         raise ApiError("quota_exceeded", "daily page quota exhausted", retry_after=3600)
+    queued = st.scheduler.tenant_queued(p.tenant)
+    if queued >= q.max_queued_jobs:                     # 排队背压：提交过多时拒绝而不是无限堆积
+        raise ApiError("rate_limited", "too many queued jobs for this tenant", retry_after=30,
+                       details={"queued": queued, "max_queued_jobs": q.max_queued_jobs, "reason": "queue_full"})
     ctype = request.headers.get("content-type", "")
     if ctype.startswith("multipart/form-data"):
         if int(request.headers.get("content-length") or 0) > MAX_PDF_BYTES + 1024 * 1024:
@@ -95,6 +115,7 @@ async def create_job(request: Request, idempotency_key: str | None = Header(defa
         task = str(form.get("task") or "ocsr")
         options = parse_options(form.get("options"))
         webhook = form.get("webhook_url") or None
+        priority = check_priority(str(form.get("priority") or "normal"))
         kind = sniff_kind(data)
         key = content_key(hashlib.sha256(data).hexdigest(), "pdf" if kind == "pdf" else "", "inputs")
         if not st.store.exists("bronze", key):
@@ -109,6 +130,7 @@ async def create_job(request: Request, idempotency_key: str | None = Header(defa
         if up.get("state") != "completed":
             raise ApiError("conflict", "upload is not completed")
         task, options, webhook = body.task, body.options, (str(body.webhook_url) if body.webhook_url else None)
+        priority = check_priority(body.priority)
         key, sha, kind = up["bronze_key"], up["sha256"], up["kind"]
     try:
         spec = st.specs.get(task)
@@ -120,7 +142,7 @@ async def create_job(request: Request, idempotency_key: str | None = Header(defa
     values = dict(job_id=job_id, tenant=p.tenant, task_type=spec.task_type.value, task_name=spec.name,
                   status="queued", idempotency_key=idempotency_key, request_sha256=fp,
                   input_uri=st.store.uri("bronze", key), input_sha256=sha, input_kind=kind, options=options,
-                  webhook_url=webhook, created_by=p.sub)
+                  webhook_url=webhook, created_by=p.sub, priority=priority)
     try:
         with st.engine.begin() as conn:
             conn.execute(insert(jobs).values(**values))
@@ -139,7 +161,8 @@ async def create_job(request: Request, idempotency_key: str | None = Header(defa
                              "poll_url": f"/v1/jobs/{row['job_id']}"}, status_code=202,
                             headers={"X-Idempotent-Replay": "true"})
     st.publisher.publish_nowait(TOPIC_JOB_CREATED, job_id, {"job_id": job_id, "tenant": p.tenant, "task": task})
-    return {"job_id": job_id, "status": "queued", "poll_url": f"/v1/jobs/{job_id}", "estimated_seconds": None}
+    return {"job_id": job_id, "status": "queued", "poll_url": f"/v1/jobs/{job_id}", "estimated_seconds": None,
+            "priority": priority, "queue": st.scheduler.queue_position(job_id)}
 
 
 @router.get("/v1/jobs")
@@ -157,7 +180,9 @@ def list_jobs(status: str | None = None, limit: int = Query(20, ge=1, le=100), c
 
 @router.get("/v1/jobs/{job_id}")
 def get_job_status(job_id: str, p: Principal = Depends(principal), st: AppState = Depends(get_state)):
-    return job_view(get_job(st, p, job_id))
+    view = job_view(get_job(st, p, job_id))
+    view["queue"] = st.scheduler.queue_position(job_id)      # 排队位置 / 容量 / 租户并发上限
+    return view
 
 
 @router.delete("/v1/jobs/{job_id}", status_code=202)

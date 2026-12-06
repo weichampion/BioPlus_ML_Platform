@@ -24,7 +24,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import metrics
-from .routers import admin, datasets, infer, jobs, review, uploads
+from .routers import admin, datasets, infer, jobs, review, scheduling, uploads
 from .state import AppState, build_state
 
 log = logging.getLogger("ocsr-api")
@@ -119,7 +119,8 @@ def create_app(settings: Settings | None = None, state: AppState | None = None) 
         metrics.EVENTS_DROPPED.set(request.app.state.bp.publisher.dropped)
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
-    for r in (infer.router, jobs.router, uploads.router, review.router, admin.router, datasets.router):
+    for r in (infer.router, jobs.router, uploads.router, review.router, admin.router, datasets.router,
+              scheduling.router):
         app.include_router(r)
     return app
 
