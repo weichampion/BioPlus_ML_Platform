@@ -1,31 +1,33 @@
 # release-controller：单副本 + DB 租约（FR-REL-02）；唯一可调 Triton Repository API / 写 route:* 的角色（FR-ARCH-01）
+# P0-2：与 Triton 同命名空间（bp-online）并共享 model-registry PVC（local-path RWO 节点绑定）。
 apiVersion: v1
 kind: ServiceAccount
-metadata: {name: release-controller, namespace: bp-orchestration}
+metadata: {name: release-controller, namespace: bp-online}
 ---
+# Gate Job（GATE_RUNNER=k8s 时）需要创建 Job 并读取 Pod 日志；subprocess 模式不需要，但保留以便切换。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: {name: release-controller, namespace: bp-orchestration}
+metadata: {name: release-controller, namespace: bp-online}
 rules:
   - {apiGroups: ["batch"], resources: ["jobs"], verbs: ["create", "get", "list", "watch", "delete"]}
   - {apiGroups: [""], resources: ["pods", "pods/log"], verbs: ["get", "list", "watch"]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: {name: release-controller, namespace: bp-orchestration}
+metadata: {name: release-controller, namespace: bp-online}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: release-controller}
-subjects: [{kind: ServiceAccount, name: release-controller, namespace: bp-orchestration}]
+subjects: [{kind: ServiceAccount, name: release-controller, namespace: bp-online}]
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
-metadata: {name: release-artifacts, namespace: bp-orchestration}
+metadata: {name: release-artifacts, namespace: bp-online}
 spec: {accessModes: [ReadWriteOnce], storageClassName: local-path, resources: {requests: {storage: 50Gi}}}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: release-controller
-  namespace: bp-orchestration
+  namespace: bp-online
   labels: {app: release-controller, biopulse.ai/tenant: platform, biopulse.ai/project: release,
            biopulse.ai/workload: controller}
 spec:
@@ -40,6 +42,9 @@ spec:
     spec:
       serviceAccountName: release-controller
       priorityClassName: platform
+      # 与 Triton 同节点：local-path PVC 是 RWO + 节点绑定，控制器必须能挂到模型仓库。
+      nodeSelector: {gpu-model: rtx-2080ti}
+      tolerations: [{key: dedicated, operator: Equal, value: inference, effect: NoSchedule}]
       securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: controller
@@ -49,24 +54,36 @@ spec:
           envFrom: [{configMapRef: {name: biopulse-config}}, {secretRef: {name: biopulse-secrets}}]
           env:
             - {name: MOCK_INFERENCE, value: "0"}
+            - {name: MODEL_SERVER, value: triton}
             - {name: TRITON_ADMIN_URL, value: "http://triton-ocsr.bp-online:8000"}
+            - {name: TRITON_TARGET_ARCH, value: sm_75}
+            - {name: MODEL_REPOSITORY, value: /models}          # P0-2：与 Triton 共享仓库
             - {name: ARTIFACT_DIR, value: /artifacts}
-            - {name: GATE_RUNNER, value: file}           # 生产：Gate 由独立 K8s Job 写报告（FR-REL-14）
+            # P0-1：控制器镜像已含 biopulse_ml；先在容器内跑门禁，后续可切 GATE_RUNNER=k8s。
+            - {name: GATE_RUNNER, value: subprocess}
+            - {name: GATE_NAMESPACE, value: bp-online}
+            - {name: GATE_IMAGE, value: "harbor.local/biopulse/platform:0.1.0"}
+            - {name: GATE_ARTIFACTS_PVC, value: release-artifacts}
+            - {name: GATE_NODE_SELECTOR, value: '{"gpu-model":"rtx-2080ti"}'}
             - {name: PROM_URL, value: "http://kube-prometheus-stack-prometheus.bp-observability:9090"}
             - {name: ARTIFACT_SIGNER, value: cosign}
             - {name: CONTROLLER_ID, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
-          resources: {requests: {cpu: 500m, memory: 1Gi}, limits: {cpu: "2", memory: 4Gi}}
+          resources: {requests: {cpu: "1", memory: 1Gi}, limits: {cpu: "4", memory: 4Gi}}   # subprocess 门禁需要 CPU
           readinessProbe: {httpGet: {path: /readyz, port: 8090}, periodSeconds: 5}
           livenessProbe: {httpGet: {path: /healthz, port: 8090}, initialDelaySeconds: 10, periodSeconds: 10}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
-          volumeMounts: [{name: artifacts, mountPath: /artifacts}, {name: tmp, mountPath: /tmp}]
+          volumeMounts:
+            - {name: artifacts, mountPath: /artifacts}
+            - {name: model-registry, mountPath: /models}       # 与 Triton 同一个 PVC
+            - {name: tmp, mountPath: /tmp}
       volumes:
         - {name: artifacts, persistentVolumeClaim: {claimName: release-artifacts}}
-        - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
+        - {name: model-registry, persistentVolumeClaim: {claimName: model-registry}}
+        - {name: tmp, emptyDir: {sizeLimit: 2Gi}}
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: release-controller, namespace: bp-orchestration}
+metadata: {name: release-controller, namespace: bp-online}
 spec:
   selector: {app: release-controller}
   ports: [{name: http, port: 8090, targetPort: 8090}]

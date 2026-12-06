@@ -12,7 +12,7 @@ data:
   MINIO_ENDPOINT: http://minio.bp-data:9000
   AUTH_MODE: oidc
   OIDC_AUDIENCE: biopulse-api
-  RELEASE_CONTROLLER_URL: http://release-controller.bp-orchestration:8090
+  RELEASE_CONTROLLER_URL: http://release-controller.bp-online:8090
   AIRFLOW_URL: http://airflow-webserver.bp-orchestration:8080
   TASKSPEC_DIR: /etc/biopulse/tasks
 
@@ -28,7 +28,7 @@ data:
   MINIO_ENDPOINT: http://minio.bp-data:9000
   AUTH_MODE: oidc
   OIDC_AUDIENCE: biopulse-api
-  RELEASE_CONTROLLER_URL: http://release-controller.bp-orchestration:8090
+  RELEASE_CONTROLLER_URL: http://release-controller.bp-online:8090
   AIRFLOW_URL: http://airflow-webserver.bp-orchestration:8080
   TASKSPEC_DIR: /etc/biopulse/tasks
 
@@ -44,7 +44,7 @@ data:
   MINIO_ENDPOINT: http://minio.bp-data:9000
   AUTH_MODE: oidc
   OIDC_AUDIENCE: biopulse-api
-  RELEASE_CONTROLLER_URL: http://release-controller.bp-orchestration:8090
+  RELEASE_CONTROLLER_URL: http://release-controller.bp-online:8090
   AIRFLOW_URL: http://airflow-webserver.bp-orchestration:8080
   TASKSPEC_DIR: /etc/biopulse/tasks
 
@@ -60,7 +60,7 @@ data:
   MINIO_ENDPOINT: http://minio.bp-data:9000
   AUTH_MODE: oidc
   OIDC_AUDIENCE: biopulse-api
-  RELEASE_CONTROLLER_URL: http://release-controller.bp-orchestration:8090
+  RELEASE_CONTROLLER_URL: http://release-controller.bp-online:8090
   AIRFLOW_URL: http://airflow-webserver.bp-orchestration:8080
   TASKSPEC_DIR: /etc/biopulse/tasks
 
@@ -76,6 +76,6 @@ data:
   MINIO_ENDPOINT: http://minio.bp-data:9000
   AUTH_MODE: oidc
   OIDC_AUDIENCE: biopulse-api
-  RELEASE_CONTROLLER_URL: http://release-controller.bp-orchestration:8090
+  RELEASE_CONTROLLER_URL: http://release-controller.bp-online:8090
   AIRFLOW_URL: http://airflow-webserver.bp-orchestration:8080
   TASKSPEC_DIR: /etc/biopulse/tasks

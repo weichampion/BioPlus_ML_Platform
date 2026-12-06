@@ -81,7 +81,7 @@ def test_rbac(api):
 
 def test_tasks_and_training(api):
     tasks = api.client.get("/v1/tasks", headers=api.token()).json()["items"]
-    assert {t["name"] for t in tasks} == {"ocsr", "pathology-classification"}
+    assert {t["name"] for t in tasks} >= {"ocsr", "pathology-classification", "cifar10-classification"}
     bad = api.client.post("/v1/tasks", json={"name": "x", "taskType": "ocsr"}, headers=api.token())
     assert bad.status_code == 422
     spec = next(t for t in tasks if t["name"] == "ocsr")["spec"]

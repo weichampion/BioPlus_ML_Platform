@@ -1,0 +1,73 @@
+# Web 工作台（P0-6）：Vite 构建产物由非特权 nginx 托管，/v1 反代到同命名空间 ocsr-api。
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: web, namespace: bp-online}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: bp-online
+  labels: {app: web, biopulse.ai/tenant: platform, biopulse.ai/project: ui, biopulse.ai/workload: web}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: web}}
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  template:
+    metadata:
+      labels: {app: web, biopulse.ai/tenant: platform, biopulse.ai/project: ui,
+               biopulse.ai/run-id: static, biopulse.ai/workload: web}
+      annotations: {prometheus.io/scrape: "false"}
+    spec:
+      serviceAccountName: web
+      priorityClassName: platform
+      securityContext: {runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, fsGroup: 101,
+                        seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: web
+          image: harbor.local/biopulse/web:0.1.0
+          ports: [{name: http, containerPort: 8080}]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          readinessProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /, port: 8080}, initialDelaySeconds: 10, periodSeconds: 20}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
+                            capabilities: {drop: ["ALL"]}}
+          volumeMounts:
+            - {name: nginx-cache, mountPath: /var/cache/nginx}
+            - {name: nginx-run, mountPath: /var/run}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: nginx-cache, emptyDir: {sizeLimit: 64Mi}}
+        - {name: nginx-run, emptyDir: {sizeLimit: 16Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: bp-online}
+spec:
+  selector: {app: web}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: web, namespace: bp-online}
+spec: {minAvailable: 1, selector: {matchLabels: {app: web}}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: bp-online
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "210m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "30"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"     # SSE 进度流
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: biopulse.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: web, port: {number: 8080}}}

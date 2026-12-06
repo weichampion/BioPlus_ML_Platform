@@ -17,6 +17,7 @@ from biopulse_tasks import TaskSpec
 _RECIPES = {
     "linear_softmax": "biopulse_ml.recipes.linear:LinearSoftmaxRecipe",
     "ocsr_swin": "biopulse_ml.recipes.ocsr_swin:OcsrSwinRecipe",
+    "resnet18": "biopulse_ml.recipes.resnet18:ResNet18Recipe",
 }
 
 

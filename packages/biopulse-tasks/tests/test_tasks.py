@@ -21,7 +21,7 @@ SPECS = load_taskspec_dir(ROOT / "tasks")
 
 
 def test_taskspecs_load_and_plugins_cover_six_protocols():
-    assert set(SPECS) == {"ocsr", "pathology-classification"}
+    assert set(SPECS) >= {"ocsr", "pathology-classification", "cifar10-classification"}
     assert set(list_plugins()) >= {"ocsr", "image_classification"}
     for spec in SPECS.values():
         p = get_plugin(spec.task_type)

@@ -1,0 +1,9 @@
+# Triton 推理镜像（P0-4）：官方 *-py3 不含 PyTorch，OCSR decoder（Python backend + TorchScript）无法加载。
+#   docker build -f deploy/docker/Dockerfile.triton -t harbor.local/biopulse/triton:0.1.0 .
+# 架构约束：24.05 是 CUDA 12.4 / Python 3.10；torch cu121 wheel 在该环境可用。
+FROM nvcr.io/nvidia/tritonserver:24.05-py3
+RUN pip install --no-cache-dir torch==2.3.1 \
+      --index-url https://download.pytorch.org/whl/cu121 \
+ && pip install --no-cache-dir "pyyaml>=6.0"
+# Python backend 会把模型目录加入 sys.path；decoder 的依赖已在上方安装。
+ENV OCSR_DECODER_COMPILE=0

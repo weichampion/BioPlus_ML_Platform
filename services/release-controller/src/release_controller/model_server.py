@@ -197,8 +197,13 @@ class LocalOnnxModelServer:
         if not p.exists():
             raise ModelServerError(f"{p} not found (only ONNX models are supported locally)")
         try:
+            import os  # noqa: PLC0415
+
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = max(1, min(8, os.cpu_count() or 1))
+            so.inter_op_num_threads = 1
             self.sessions[(ref.triton_name, ref.version)] = ort.InferenceSession(
-                str(p), providers=["CPUExecutionProvider"])
+                str(p), sess_options=so, providers=["CPUExecutionProvider"])
         except Exception as exc:  # noqa: BLE001 - onnxruntime 抛多种异常
             raise ModelServerError(f"failed to load {ref}: {exc}") from exc
 

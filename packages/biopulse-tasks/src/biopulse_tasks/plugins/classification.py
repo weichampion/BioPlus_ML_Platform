@@ -130,7 +130,9 @@ class ClassificationRenderer:
 
 def preprocess_config(spec: TaskSpec) -> PreprocessConfig:
     _, h, w = spec.input.shape
-    return PreprocessConfig(size=(w, h), keep_aspect=False, version=spec.input.preprocess)
+    # 在线预处理 dtype 必须与运行时精度一致（FP16/FP32）；否则 Triton/ORT 输入类型不匹配。
+    dtype = "float32" if spec.runtime.precision == "fp32" else "float16"
+    return PreprocessConfig(size=(w, h), keep_aspect=False, dtype=dtype, version=spec.input.preprocess)
 
 
 class ClassificationServing:

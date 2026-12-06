@@ -6,7 +6,7 @@ PYTHON     = $(VENV)/bin/python
 PYTHONPATH := packages/biopulse-core/src:packages/biopulse-tasks/src:packages/biopulse-chem-ops/src:services/ocsr-api/src:services/job-worker/src:services/release-controller/src:ml/src:pipelines/src
 export PYTHONPATH
 
-.PHONY: help venv test lint openapi openapi-check check up down logs dev-api dev-controller demo-artifact demo-pipeline pipelines-up web-dev web-types
+.PHONY: help venv test lint openapi openapi-check check migrate up down logs dev-api dev-controller demo-artifact demo-pipeline real-case pipelines-up web-dev web-types
 
 help:
 	@grep -E '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -27,6 +27,9 @@ openapi: ## 从代码导出 services/ocsr-api/openapi.yaml
 
 openapi-check: ## CI：OpenAPI 与代码一致
 	$(PYTHON) scripts/export_openapi.py --check
+
+migrate: ## 应用数据库迁移（PG_DSN=... make migrate；新库会自动建表）
+	$(PYTHON) -m alembic upgrade head
 
 check: test openapi-check ## CI 门禁
 
@@ -63,6 +66,14 @@ demo-pipeline: ## 本地一条龙：合成数据 → 数据集（LocalEngine）�
 	  --run-id demo-1 --config .data/linear.yaml --gpu none
 	$(DEV_ENV) $(PYTHON) -m biopulse_ml.cli evaluate --task pathology-classification --dataset-version path-demo --run-id demo-1
 	$(DEV_ENV) $(PYTHON) -m biopulse_ml.cli export --task pathology-classification --dataset-version path-demo --run-id demo-1
+
+REAL_CASE_DIR ?= /data/biopulse/real-case/cifar10
+REAL_CASE_SOURCES ?= /data/biopulse/raw/cifar10/sources.jsonl
+
+real-case: ## 真实案例：CIFAR-10 60k → 训练 → 发布 → 推理/压测（需先设置 PG_DSN/OBJECT_STORE_ROOT/REDIS_URL）
+	$(PYTHON) scripts/run_real_case.py --workdir $(REAL_CASE_DIR) --build-sources $(REAL_CASE_SOURCES) \
+	  --dataset-version cifar10-v1 --run-id cifar10-run-$(shell date +%s) --semantic-version 1.0.0 \
+	  --accuracy-samples 300 --load-requests 300 --concurrency 8
 
 pipelines-up: ## docker compose 起 Airflow + Spark local（--profile pipelines）
 	docker compose --profile pipelines up -d --build airflow

@@ -115,7 +115,13 @@ class OnnxLocalBackend:
             path = self.repo / name / str(version) / "model.onnx"
             if not path.exists():
                 raise BackendError(f"model {name}:{version} not found in local repository")
-            self._sessions[key] = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+            import os  # noqa: PLC0415
+
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = max(1, min(8, os.cpu_count() or 1))
+            so.inter_op_num_threads = 1
+            self._sessions[key] = ort.InferenceSession(str(path), sess_options=so,
+                                                       providers=["CPUExecutionProvider"])
         return self._sessions[key]
 
     async def infer(self, spec, triton_name, version, inputs, *, priority, timeout_s):

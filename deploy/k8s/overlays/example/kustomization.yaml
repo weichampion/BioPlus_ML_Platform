@@ -1,0 +1,70 @@
+# 示例 overlay：复制为 deploy/k8s/overlays/<env>/ 后按 §2 环境表修改。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+# 镜像 tag MUST 是 git sha，禁止 latest（docs/DEVELOPMENT.md §3）。
+images:
+  - name: harbor.local/biopulse/platform
+    newName: registry.example.com/biopulse/platform
+    newTag: REPLACE_WITH_GIT_SHA
+  - name: harbor.local/biopulse/triton
+    newName: registry.example.com/biopulse/triton
+    newTag: REPLACE_WITH_GIT_SHA
+  - name: harbor.local/biopulse/triton-seed
+    newName: registry.example.com/biopulse/triton-seed
+    newTag: REPLACE_WITH_GIT_SHA
+  - name: harbor.local/biopulse/web
+    newName: registry.example.com/biopulse/web
+    newTag: REPLACE_WITH_GIT_SHA
+patches:
+  # P0-7：你现有 Airflow 的 namespace / ServiceAccount。改这两段即可，不必改 base。
+  - target: {kind: RoleBinding, name: airflow-pod-launcher}
+    patch: |-
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: airflow-pod-launcher
+      subjects:
+        - {kind: ServiceAccount, name: airflow-worker, namespace: airflow}
+  - target: {kind: RoleBinding, name: spark-driver}
+    patch: |-
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: spark-driver
+      subjects:
+        - {kind: ServiceAccount, name: spark, namespace: bp-data}
+        - {kind: ServiceAccount, name: airflow-worker, namespace: airflow}
+  # Airflow 不在 bp-orchestration 时，控制器入站策略也要放行它的 namespace。
+  - target: {kind: NetworkPolicy, name: release-controller}
+    patch: |-
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: release-controller
+      spec:
+        ingress:
+          - from:
+              - podSelector: {matchLabels: {app: ocsr-api}}
+              - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: airflow}}
+              - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-training-ocsr}}
+              - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-training-path}}
+              - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-observability}}
+            ports:
+              - {port: 8090}
+  # 示例：切成独立 Gate Job（需要共享 PVC 与 RBAC；确认后再启用）。
+  - target: {kind: Deployment, name: release-controller}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: release-controller
+      spec:
+        template:
+          spec:
+            containers:
+              - name: controller
+                env:
+                  - name: GATE_RUNNER
+                    value: k8s

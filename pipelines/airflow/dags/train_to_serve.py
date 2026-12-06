@@ -72,8 +72,11 @@ GPU_TRAIN = dict(
     node_selector={"gpu-model": "rtx-3090"},
     tolerations=[k8s.V1Toleration(key="dedicated", operator="Equal", value="training", effect="NoSchedule")],
     container_resources=k8s.V1ResourceRequirements(
-        requests={"cpu": "8", "memory": "24Gi", "nvidia.com/gpu": "1"},
-        limits={"cpu": "12", "memory": "28Gi", "nvidia.com/gpu": "1"}),
+        # P0-3：HAMi 下整卡独占必须同时声明 gpucores=100 与 gpumem-percentage=100。
+        requests={"cpu": "8", "memory": "24Gi", "nvidia.com/gpu": "1",
+                  "nvidia.com/gpucores": "100", "nvidia.com/gpumem-percentage": "100"},
+        limits={"cpu": "12", "memory": "28Gi", "nvidia.com/gpu": "1",
+                "nvidia.com/gpucores": "100", "nvidia.com/gpumem-percentage": "100"}),
     priority_class_name="{{ dag_run.conf.get('priority', 'training-full') }}",
     active_deadline_seconds=12 * 3600,                       # FR-TEN-08
     annotations={"biopulse.ai/checkpoint": "true"},           # Kyverno bp-require-checkpoint

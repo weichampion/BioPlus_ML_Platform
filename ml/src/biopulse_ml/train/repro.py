@@ -21,7 +21,9 @@ def _git(*args: str, cwd: str | None = None) -> str | None:
 
 def _version(mod: str) -> str | None:
     try:
-        return getattr(importlib.import_module(mod), "__version__", None)
+        version = getattr(importlib.import_module(mod), "__version__", None)
+        # torch returns a TorchVersion (a str subclass) that PyYAML cannot serialize.
+        return str(version) if version is not None else None
     except Exception:  # noqa: BLE001
         return None
 

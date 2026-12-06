@@ -102,7 +102,8 @@ class LinearSoftmaxRecipe:
         # 把标准化折进线性层：logits = ((x-mu)/sd)W + b = x(W/sd) + (b - (mu/sd)W)
         w_eff = (state["w"] / sd[:, None]).astype(np.float32)
         b_eff = (state["b"] - (mu / sd) @ state["w"]).astype(np.float32)
-        np.savez(ctx.run_dir / "model.npz", w=w_eff, b=b_eff, temperature=temp, pool=hp["pool"])
+        np.savez(ctx.run_dir / "model.npz", w=w_eff, b=b_eff, temperature=temp, pool=hp["pool"],
+                 dtype=np.asarray([preprocess_config(spec).dtype]))
         metrics = {"temperature": temp}
         if len(xva):
             pv = softmax(logits_va / temp)
@@ -115,7 +116,10 @@ class LinearSoftmaxRecipe:
     @staticmethod
     def _model(run_dir: Path) -> dict:
         z = np.load(Path(run_dir) / "model.npz")
-        return {k: z[k] for k in z.files}
+        out = {k: z[k] for k in z.files}
+        if "dtype" in out:
+            out["dtype"] = str(out["dtype"].item())
+        return out
 
     def logits(self, run_dir: Path, spec: TaskSpec, images: list[bytes]) -> np.ndarray:
         m = self._model(run_dir)
@@ -151,9 +155,10 @@ class LinearSoftmaxRecipe:
         inits = [numpy_helper.from_array(m["w"].astype(np.float32), "W"),
                  numpy_helper.from_array(m["b"].astype(np.float32), "B"),
                  numpy_helper.from_array(np.asarray([1.0 / float(m["temperature"])], np.float32), "inv_t")]
+        input_type = TensorProto.FLOAT16 if m.get("dtype", "float16") == "float16" else TensorProto.FLOAT
         graph = helper.make_graph(
             nodes, "classifier",
-            [helper.make_tensor_value_info("image", TensorProto.FLOAT16, ["batch", 3, h, w])],
+            [helper.make_tensor_value_info("image", input_type, ["batch", 3, h, w])],
             [helper.make_tensor_value_info("logits", TensorProto.FLOAT, ["batch", k])], inits)
         model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], producer_name="biopulse")
         model.ir_version = 9
@@ -173,7 +178,7 @@ class LinearSoftmaxRecipe:
         m = self._model(run_dir)
         cfg = preprocess_config(spec)
         imgs = [s[1] for s in golden_samples[:64]]
-        tensors = np.stack([preprocess(decode_image(b).image, cfg) for b in imgs]).astype(np.float16)
+        tensors = np.stack([preprocess(decode_image(b).image, cfg) for b in imgs]).astype(cfg.dtype)
         ref = (featurize(spec, imgs, int(m["pool"])) @ m["w"] + m["b"]) / float(m["temperature"])
         sess = ort.InferenceSession(model_bytes, providers=["CPUExecutionProvider"])
         onnx_out = sess.run(["logits"], {"image": tensors})[0]
@@ -216,7 +221,8 @@ class LinearSoftmaxRecipe:
         (out_dir / "resources.yaml").write_text(yaml.safe_dump({"gpu_mem_mb": {stage: 300}}), encoding="utf-8")
         n = int(np.prod(tensors.shape[1:]))
         (out_dir / stage / "warmup.json").write_text(json.dumps({"request": {"inputs": [
-            {"name": "image", "shape": [1, *tensors.shape[1:]], "datatype": "FP16", "data": [0.0] * n}]}}),
+            {"name": "image", "shape": [1, *tensors.shape[1:]], "datatype": "FP16" if cfg.dtype == "float16"
+             else "FP32", "data": [0.0] * n}]}}),
                 encoding="utf-8")
         (out_dir / "model_card.md").write_text(
             f"# {spec.name} · linear_softmax\n\n- classes: {classes}\n- temperature: {float(m['temperature']):.3f}\n"

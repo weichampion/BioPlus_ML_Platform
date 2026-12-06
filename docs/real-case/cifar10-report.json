@@ -1,0 +1,79 @@
+{
+  "started_at": "2026-12-05T16:13:54Z",
+  "phases": [
+    {
+      "phase": "settings",
+      "pg_dsn": "sqlite:////data/biopulse/real-case/cifar10/db.sqlite",
+      "object_store": "local",
+      "object_store_root": "/data/biopulse/real-case/cifar10/objects",
+      "artifact_root": "/data/biopulse/real-case/cifar10/runs"
+    },
+    {
+      "phase": "evaluate",
+      "run_id": "cifar10-run-1",
+      "primary": "macro_f1",
+      "value": 0.9662356068714875,
+      "n": 5877
+    },
+    {
+      "phase": "export",
+      "run_id": "cifar10-run-1",
+      "source_uri": "local://mlflow/runs/cifar10-classification/cifar10-run-1/export-251a43e17ad62961"
+    },
+    {
+      "phase": "release",
+      "passed": true,
+      "seconds": 0.01,
+      "release_id": "rel-01M93FGXETEYE2QV55VZS22T6D",
+      "version": 2026120504
+    },
+    {
+      "phase": "inference_accuracy",
+      "n": 300,
+      "accuracy": 0.97,
+      "errors": 0,
+      "statuses": {
+        "200": 300
+      },
+      "first_error": null,
+      "latency": {
+        "n": 300,
+        "p50_ms": 13.0,
+        "p95_ms": 15.21,
+        "p99_ms": 16.59,
+        "max_ms": 175.38,
+        "mean_ms": 13.2
+      }
+    },
+    {
+      "phase": "cache",
+      "first": "hit",
+      "second": "hit",
+      "version": "1.0.3"
+    },
+    {
+      "phase": "load_test",
+      "requests": 300,
+      "concurrency": 8,
+      "seconds": 2.51,
+      "rps": 119.31,
+      "error_rate": 0.0,
+      "errors": [],
+      "latency": {
+        "n": 300,
+        "p50_ms": 69.08,
+        "p95_ms": 82.62,
+        "p99_ms": 86.35,
+        "max_ms": 90.67,
+        "mean_ms": 66.65
+      }
+    },
+    {
+      "phase": "done",
+      "accuracy": 0.97,
+      "release": "rel-01M93FGXETEYE2QV55VZS22T6D",
+      "model_version": 2026120504
+    }
+  ],
+  "finished_at": "2026-12-05T16:14:22Z"
+}

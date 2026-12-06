@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 
 from . import guardrail
 from .artifact import ArtifactBuilder, make_signer
-from .gates import FileGateRunner, SubprocessGateRunner
+from .gates import make_gate_runner
 from .machine import ControllerConfig, Deps, Reconciler, ReleaseConflict
 from .model_server import FakeModelServer, LocalOnnxModelServer, TritonHttpAdmin
 from .store import ReleaseStore
@@ -81,8 +81,7 @@ def build_reconciler(settings: Settings, *, server=None, sync=None, gates=None, 
         repo = os.environ.get("MODEL_REPOSITORY")
         sync = LocalRepoSync(repo, os.environ.get("TRITON_TARGET_ARCH", "sm_75")) if repo else NoopSync()
     if gates is None:
-        gates = SubprocessGateRunner(os.environ.get("GATE_GOLDEN"), settings.taskspec_dir) \
-            if os.environ.get("GATE_RUNNER", "file") == "subprocess" else FileGateRunner()
+        gates = make_gate_runner(settings)
     if sli is None:
         prom = os.environ.get("PROM_URL")
         sli = guardrail.PrometheusSli(prom) if prom else guardrail.StaticSli()

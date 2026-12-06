@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from biopulse_core.config import Settings
+from biopulse_core.config import Settings, env_int
 from biopulse_core.db import make_engine
 from biopulse_core.events import AsyncPublisher, EventBus, make_event_bus
 from biopulse_core.lease import GpuLeaseManager
@@ -76,8 +76,11 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
         routes.start()
     cache = ResultCache(redis_client)
     spool = ImageSpool(store)
+    # 准入上限 MUST 按实测容量设置（docs/REAL_CASE_CIFAR10.md §5.2）：超过上限快速 429，而不是排队到 P99 超 SLO。
+    limits = {"interactive": env_int("MAX_INFLIGHT_INTERACTIVE", 128),
+              "batch": env_int("MAX_INFLIGHT_BATCH", 32)}
     orch = Orchestrator(specs=specs, backend=backend, routes=routes, cache=cache, publisher=publisher, spool=spool,
-                        mock=settings.mock_inference)
+                        mock=settings.mock_inference, limits=limits)
     return AppState(settings=settings, engine=engine, redis=redis_client, bus=bus, publisher=publisher, store=store,
                     specs=specs, auth=Authenticator(settings, engine), quota=QuotaService(redis_client, engine),
                     idem=IdempotencyStore(redis_client), cache=cache, routes=routes, orchestrator=orch, spool=spool,

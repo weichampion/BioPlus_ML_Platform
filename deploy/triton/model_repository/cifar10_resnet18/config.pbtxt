@@ -1,0 +1,21 @@
+# cifar10_resnet18 —— CIFAR-10 图像分类（真实 ResNet18，ONNX FP32；SPEC §10.2）
+name: "cifar10_resnet18"
+platform: "onnxruntime_onnx"
+max_batch_size: 64
+input [ { name: "image" data_type: TYPE_FP32 dims: [ 3, 224, 224 ] } ]
+output [ { name: "logits" data_type: TYPE_FP32 dims: [ 10 ] } ]
+dynamic_batching {
+  max_queue_delay_microseconds: 5000
+  priority_levels: 2
+  default_priority_level: 2
+  priority_queue_policy {
+    key: 1
+    value: { timeout_action: REJECT default_timeout_microseconds: 50000 max_queue_size: 64 }
+  }
+  priority_queue_policy {
+    key: 2
+    value: { timeout_action: REJECT default_timeout_microseconds: 500000 max_queue_size: 256 }
+  }
+}
+instance_group [ { count: 1 kind: KIND_GPU } ]
+version_policy: { latest { num_versions: 3 } }

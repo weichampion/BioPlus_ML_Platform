@@ -1,0 +1,30 @@
+### run 1: 8 concurrency
+{"phase": "settings", "pg_dsn": "sqlite:////data/biopulse/real-case/cifar10/db.sqlite", "object_store": "local", "object_store_root": "/data/biopulse/real-case/cifar10/objects", "artifact_root": "/data/biopulse/real-case/cifar10/runs"}
+{"phase": "evaluate", "run_id": "cifar10-run-1", "primary": "macro_f1", "value": 0.9662356068714875, "n": 5877}
+{"phase": "export", "run_id": "cifar10-run-1", "source_uri": "local://mlflow/runs/cifar10-classification/cifar10-run-1/export-1b0c4cdc3a4317c1"}
+{"phase": "release", "passed": true, "seconds": 1.3, "release_id": "rel-01M93FGXETEYE2QV55VZS22T6D", "version": 2026120504}
+{"phase": "inference_accuracy", "n": 300, "accuracy": 0.97, "errors": 0, "statuses": {"200": 300}, "first_error": null, "latency": {"n": 300, "p50_ms": 14.21, "p95_ms": 15.2, "p99_ms": 15.88, "max_ms": 168.89, "mean_ms": 14.17}}
+{"phase": "cache", "first": "hit", "second": "hit", "version": "1.0.3"}
+{"phase": "load_test", "requests": 300, "concurrency": 8, "seconds": 2.39, "rps": 125.63, "error_rate": 0.0, "errors": [], "latency": {"n": 300, "p50_ms": 63.52, "p95_ms": 84.93, "p99_ms": 89.91, "max_ms": 94.78, "mean_ms": 63.23}}
+{"phase": "done", "accuracy": 0.97, "release": "rel-01M93FGXETEYE2QV55VZS22T6D", "model_version": 2026120504}
+
+### run 2: 16 concurrency capacity boundary
+{"phase": "settings", "pg_dsn": "sqlite:////data/biopulse/real-case/cifar10/db.sqlite", "object_store": "local", "object_store_root": "/data/biopulse/real-case/cifar10/objects", "artifact_root": "/data/biopulse/real-case/cifar10/runs"}
+{"phase": "evaluate", "run_id": "cifar10-run-1", "primary": "macro_f1", "value": 0.9662356068714875, "n": 5877}
+{"phase": "export", "run_id": "cifar10-run-1", "source_uri": "local://mlflow/runs/cifar10-classification/cifar10-run-1/export-f3e7f0b72f29653c"}
+{"phase": "release", "passed": true, "seconds": 0.01, "release_id": "rel-01M93FGXETEYE2QV55VZS22T6D", "version": 2026120504}
+{"phase": "inference_accuracy", "n": 200, "accuracy": 0.965, "errors": 0, "statuses": {"200": 200}, "first_error": null, "latency": {"n": 200, "p50_ms": 11.1, "p95_ms": 14.56, "p99_ms": 16.13, "max_ms": 174.96, "mean_ms": 12.24}}
+{"phase": "cache", "first": "hit", "second": "hit", "version": "1.0.3"}
+{"phase": "load_test", "requests": 1000, "concurrency": 16, "seconds": 7.54, "rps": 132.68, "error_rate": 0.0, "errors": [], "latency": {"n": 1000, "p50_ms": 123.82, "p95_ms": 146.7, "p99_ms": 158.17, "max_ms": 174.52, "mean_ms": 119.93}}
+{"phase": "done", "accuracy": 0.965, "release": "rel-01M93FGXETEYE2QV55VZS22T6D", "model_version": 2026120504}
+
+### run 3: 8 concurrency reproducibility
+{"phase": "settings", "pg_dsn": "sqlite:////data/biopulse/real-case/cifar10/db.sqlite", "object_store": "local", "object_store_root": "/data/biopulse/real-case/cifar10/objects", "artifact_root": "/data/biopulse/real-case/cifar10/runs"}
+{"phase": "evaluate", "run_id": "cifar10-run-1", "primary": "macro_f1", "value": 0.9662356068714875, "n": 5877}
+{"phase": "export", "run_id": "cifar10-run-1", "source_uri": "local://mlflow/runs/cifar10-classification/cifar10-run-1/export-251a43e17ad62961"}
+{"phase": "release", "passed": true, "seconds": 0.01, "release_id": "rel-01M93FGXETEYE2QV55VZS22T6D", "version": 2026120504}
+{"phase": "inference_accuracy", "n": 300, "accuracy": 0.97, "errors": 0, "statuses": {"200": 300}, "first_error": null, "latency": {"n": 300, "p50_ms": 13.0, "p95_ms": 15.21, "p99_ms": 16.59, "max_ms": 175.38, "mean_ms": 13.2}}
+{"phase": "cache", "first": "hit", "second": "hit", "version": "1.0.3"}
+{"phase": "load_test", "requests": 300, "concurrency": 8, "seconds": 2.51, "rps": 119.31, "error_rate": 0.0, "errors": [], "latency": {"n": 300, "p50_ms": 69.08, "p95_ms": 82.62, "p99_ms": 86.35, "max_ms": 90.67, "mean_ms": 66.65}}
+{"phase": "done", "accuracy": 0.97, "release": "rel-01M93FGXETEYE2QV55VZS22T6D", "model_version": 2026120504}
+{"phase": "report", "path": "/data/biopulse/real-case/cifar10/real_case_report.json"}

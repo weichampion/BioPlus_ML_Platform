@@ -1,0 +1,10 @@
+# CIFAR-10 真实案例：ResNet18 迁移学习（4 epochs，3090 上约数分钟）
+recipe: resnet18
+seed: 42
+hyperparams:
+  epochs: 4
+  batch_size: 64
+  lr: 0.0003
+  weight_decay: 0.0001
+  workers: 8
+  pretrained: true

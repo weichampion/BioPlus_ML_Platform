@@ -115,14 +115,15 @@ make up
 
 | 项 | 现状 | 下一步 |
 | :--- | :--- | :--- |
-| Spark 引擎 | `SparkEngine` 与 spark-submit 入口已写；阶段代码由 LocalEngine 测试覆盖。**pyspark + Java 未在本机运行过** | 真机：`docker compose --profile pipelines` 或集群跑 build_dataset |
+| Spark 引擎 | `SparkEngine` 已在 `local[8]` 跑过 CIFAR-10 60k（21.6s）；spark-submit / K8s 集群模式未验证 | 真机：`docker compose --profile pipelines` 或集群跑 build_dataset |
 | Iceberg | `SparkEngine.snapshot` 追加写 + tag 已写，未验证；本地引擎用 item 集合哈希派生快照号 | 配置 Iceberg catalog（REST/Hive/JDBC）后验证 |
 | Airflow | 两个 DAG 已写；静态校验（引用的模块/作业文件真实存在）+ 任务库单测 + API 触发/状态同步测试。**未在 Airflow 里跑过**（DagBag 测试在装了 airflow 时自动启用） | 真机加载 DAG、跑一次 build_dataset → train_to_serve |
 | 无标注页面检测（Ray Data + Triton） | 只定义了 `Detector` 协议；有标注数据直接用标注框 | E2.3 |
 | OCSR 训练 recipe（Swin-B） | `ocsr_swin` 已写（AMP/累积/分层 lr/续训/导出 ONNX+TorchScript），**未实测**；缺 atom/bond/坐标辅助损失 | 3090 上训练；数据管线补分子图标注 |
-| 分类 recipe | `linear_softmax` 是全链路验证基线（CPU 真实训练/导出/门禁/推理）；SPEC §8.4 的 ConvNeXt/ViT 未实现 | 按 recipe 协议新增 |
+| 分类 recipe | `linear_softmax` 是全链路基线；**`resnet18` 已在 CIFAR-10 60k 上真实训练/导出/门禁/推理**；ConvNeXt/ViT 未实现 | 按 recipe 协议新增 ConvNeXt/ViT |
 | G3 性能门禁 | linear recipe 写本地 CPU 估算；生产应由 Gate Job 在目标 GPU 上用 perf_analyzer 覆盖 | K8sJobGateRunner 接 perf_analyzer |
-| Triton gRPC 后端、Kafka、S3、cosign、K8s Gate Job | 代码已写，未在真实组件上验证 | 按 `bootstrap/README.md` 落地后跑 smoke |
+| Triton gRPC 后端、Kafka、S3、cosign | 代码已写，未在真实组件上验证 | 按 `bootstrap/README.md` 落地后跑 smoke |
+| 真机 P0（DEVELOPMENT §1.3） | 门禁执行器（file/subprocess/k8s）、控制器与 Triton 共享模型仓库、HAMi 独占、Triton 自定义镜像、Alembic 基线、Web K8s 清单、Airflow 身份 overlay **已补齐**；单测 + `kubectl kustomize` 通过 | 按 DEVELOPMENT §10 的 Gate 逐项真机验收 |
 | OIDC + PKCE | 前后端代码已写，未对接真实 IdP | 接 Keycloak/Authentik |
 | OpenTelemetry span、Grafana 看板、告警规则 | 只有 Prometheus 指标与 `traceparent` 透传 | E9.1 |
 | Ketcher 结构编辑器 | 复核页用 SMILES 输入 + RDKit.js 实时校验/预览 | 引入 `ketcher-react` |

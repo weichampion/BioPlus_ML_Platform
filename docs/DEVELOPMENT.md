@@ -1,10 +1,10 @@
-# BioPulse 本地真机开发规范（DEV-SPEC v1.0）
+# BioPulse 本地真机开发规范（DEV-SPEC v1.1）
 
 | 项 | 值 |
 | :--- | :--- |
 | 适用环境 | 自有 K8s（原生）+ HAMi GPU 插件 + 已有 Airflow / PostgreSQL / Redis |
 | 与 SPEC 的关系 | **产品与契约以 [`SPEC.md`](../SPEC.md) 为准**；本文只规定"怎么在真机上开发、部署、扩展、验收" |
-| 代码基线 | `main@d9ecb6a`（v0.1） |
+| 代码基线 | `dev@ff10ec0`（v0.1）+ P0-1..P0-7 落地（v0.2） |
 | 读者 | 后续二次开发的后端 / ML / 平台工程师 |
 
 > 约定：`MUST / SHOULD / MAY` 同 SPEC。本文中 **[P0]** 表示上真机前必须完成，否则链路跑不通。
@@ -48,12 +48,13 @@ onnxruntime + LocalEngine）跑通了"数据 → 训练 → 发布 → 推理 �
 | job-worker | PDF 拆页、续跑、partial、DLQ、HMAC webhook、HardExampleMiner | 单测 |
 | GPU Lease | 互斥、排队、3×TTL、抢占协议、GPU-H | 单测 |
 | Web | 工作台、任务、复核（键盘流）、队列、数据集与训练、发布、用量 | `tsc` + `vite build`（无浏览器 E2E） |
+| 真实数据案例 | CIFAR-10 60k → SparkEngine(local[8]) → ResNet18 → G1–G5 → 发布 → 真实 HTTP 推理/压测 | `scripts/run_real_case.py`、`docs/REAL_CASE_CIFAR10.md` |
 
 ### 1.2 已写但从未在真实组件上运行（真机必须逐项验证）
 
 | 组件 | 代码位置 | 风险点 |
 | :--- | :--- | :--- |
-| SparkEngine / spark-submit 入口 | `pipelines/src/biopulse_pipelines/dataset/engine.py`、`pipelines/spark/jobs/` | 闭包序列化、executor 端对象存储凭据、分区数 |
+| SparkEngine / spark-submit 入口 | `pipelines/src/biopulse_pipelines/dataset/engine.py`、`pipelines/spark/jobs/` | 已在 `local[8]` 跑过 60k CIFAR-10（21.6s）；**未在真 Spark/K8s 集群**；executor 端对象存储凭据、分区数仍需验证 |
 | Iceberg 写入 + tag | `SparkEngine.snapshot` | catalog 配置、`CREATE OR REPLACE TAG` 需 Iceberg ≥ 1.2 SQL 扩展 |
 | Airflow DAG | `pipelines/airflow/dags/*.py` | provider 版本、模板渲染、KPO 权限、XCom sidecar |
 | Triton 管理 / gRPC 后端 | `release_controller/model_server.py::TritonHttpAdmin`、`ocsr_api/backend.py::TritonGrpcBackend` | 模型级 reload 语义、优先级参数、输出名缓存 |
@@ -65,21 +66,24 @@ onnxruntime + LocalEngine）跑通了"数据 → 训练 → 发布 → 推理 �
 
 ### 1.3 上真机前必须修的问题 [P0]
 
-| # | 问题 | 现象 | 修法 |
-| :--- | :--- | :--- | :--- |
-| P0-1 | `deploy/k8s/base/12-release-controller.yaml` 设置 `GATE_RUNNER=file`，但集群里没有任何组件写门禁报告 | 发布卡在 GATING，30 分钟后超时失败 | 短期：改为 `GATE_RUNNER=subprocess`（控制器镜像已含 `biopulse_ml`）；长期：把 `K8sJobGateRunner` 接入 `build_reconciler` 的选择逻辑，并让 Gate Job 与控制器共享制品存储（见 §9） |
-| P0-2 | 控制器清单未设置 `MODEL_REPOSITORY`，`build_reconciler` 回退到 `NoopSync` | Triton 仓库里永远没有新版本目录，LOADING 失败 | 控制器必须能写 Triton 的模型仓库 PVC：按 §9 的拓扑部署，并设置 `MODEL_REPOSITORY=/models` |
-| P0-3 | 有 HAMi 时，只申请 `nvidia.com/gpu: 1` 不保证整卡独占 | 在线 Triton 可能与 dev Pod 共卡，违反 ADR-05 / FR-TEN-03 | 按 §6 给 Triton 与全量训练加独占声明 |
-| P0-4 | 官方 `tritonserver:*-py3` 镜像不含 PyTorch，OCSR decoder（Python backend + TorchScript）无法加载 | `ocsr_decoder` load 失败 | 构建自定义 Triton 镜像（§9.2）；或先只上线纯 ONNX 的分类任务 |
-| P0-5 | 表结构靠启动时 `metadata.create_all` 建立，没有迁移工具 | 改表结构时无法升级已有库（`create_all` 不改已存在的表） | 首次在真 PG 建库后立即引入 Alembic 基线（§5.1），之后所有表结构变更走迁移 |
-| P0-6 | K8s 清单里没有 web 的 Deployment / Service / Ingress | 无法通过浏览器访问工作台 | 补 `deploy/k8s/base/16-web.yaml`（nginx 镜像见 `deploy/docker/Dockerfile.web`）+ Ingress |
-| P0-7 | `14-training.yaml`、`15-spark.yaml` 的 RoleBinding 主体写死为 `bp-orchestration/airflow-worker` | 你已有的 Airflow 用的 ServiceAccount 名字 / 命名空间不同时，KPO 和 spark-submit 无权限 | 按实际 SA 修改 subject（§7.4） |
+> **状态（v0.2，2026-12-05）**：P0-1..P0-7 的代码与清单已修改并通过单测 / `kubectl kustomize`。
+> 这只表示"具备上真机条件"，**不表示已在你的集群验证**；仍按 §10 的 Gate 逐项验收。
+
+| # | 原问题 | 修复 | 状态 | 真机验收 |
+| :--- | :--- | :--- | :---: | :--- |
+| P0-1 | `GATE_RUNNER=file` 但无人写报告 | 控制器清单改为 `GATE_RUNNER=subprocess`；`make_gate_runner` 支持 `file/subprocess/k8s`；`K8sJobGateRunner` 挂共享 PVC、失败 Job 收敛为门禁失败 | ✅ | 发布一次，`release_steps.GATE_REPORT` 有报告；切 `k8s` 后 Job 完成并收集 |
+| P0-2 | 控制器没有 `MODEL_REPOSITORY` | 控制器迁到 `bp-online`，挂 `model-registry` PVC 到 `/models`，设置 `MODEL_REPOSITORY=/models`、`TRITON_ADMIN_URL`、`TRITON_TARGET_ARCH`；NodeSelector/toleration 跟随推理节点 | ✅ | `sync` 后 Triton 仓库出现数字版本目录，LOADING 成功 |
+| P0-3 | HAMi 下 `nvidia.com/gpu: 1` 不独占 | Triton 与训练 Pod 增加 `nvidia.com/gpucores: 100`、`nvidia.com/gpumem-percentage: 100`；`bp-online` / 训练命名空间配额增加 gpucores | ✅ | §6.3 的 dev 切片 Pod 不能落到在线卡 |
+| P0-4 | 官方 Triton 镜像无 PyTorch | 新增 `deploy/docker/Dockerfile.triton`（torch 2.3.1 cu121 + pyyaml），`13-triton.yaml` 使用 `biopulse/triton` | ✅ | `ocsr_decoder` 能 load，Python backend 推理成功 |
+| P0-5 | 没有迁移工具 | `alembic.ini` + `migrations/`（基线 `0061c1191034`），`tests/test_migrations.py` 验证与 `schema.metadata` 一致 | ✅ | 真 PG 首建后 `alembic stamp head`；后续变更走迁移 |
+| P0-6 | 没有 web 的 K8s 清单 | 新增 `deploy/k8s/base/16-web.yaml`（Deployment/Service/PDB/Ingress）+ 非特权 nginx 镜像 + NetworkPolicy | ✅ | Ingress 打开工作台，`/v1` 反代可用 |
+| P0-7 | RoleBinding 主体写死 | base 保留默认值；`deploy/k8s/overlays/example` 用 patches 改 `airflow-pod-launcher` / `spark-driver` 的 subjects | ✅ | 按实际 Airflow namespace/SA 改 overlay，KPO 与 spark-submit 有权限 |
 
 ### 1.4 SPEC 范围内仍未实现的功能
 
 Flink 流处理（HardExampleMiner 目前是 MVP 消费者）；无标注页面检测（Ray Data + Triton）；TRT 构建流水线与维护窗口；
 `outbox` P1 触发器；OpenTelemetry span、Grafana 看板、告警规则；L2 降级（INT8 变体）；Ketcher 编辑器；
-API 响应 `response_model`；备份 / 恢复演练自动化；分类 recipe（ConvNeXt / ViT）。
+API 响应 `response_model`；备份 / 恢复演练自动化；分类 recipe（ResNet18 已补真实训练；ConvNeXt / ViT 未实现）。
 建议按 SPEC §16.6 的 Epic 编号开票，见 §11.9。
 
 ---
@@ -176,6 +180,7 @@ make dev-api
 | `PUBLIC_BASE_URL` | 本地对象存储预签名 URL 的对外地址 |
 | `CORS_ORIGINS` | 逗号分隔 |
 | `MOCK_LATENCY_MS` | mock 后端模拟延迟 |
+| `MAX_INFLIGHT_INTERACTIVE` / `MAX_INFLIGHT_BATCH` | 进程内准入上限（默认 128 / 32）；**按实测容量设置**，超过快速 429，避免排队到 P99 超 SLO |
 | `OCSR_CHEM_INLINE` / `OCSR_CHEM_WORKERS` / `OCSR_CHEM_TIMEOUT_S` | RDKit 进程池（生产 MUST 不设 INLINE） |
 
 ### 4.3 release-controller
@@ -190,7 +195,10 @@ make dev-api
 | `ARTIFACT_UPLOAD` | 1 = 打包后上传 `models` 桶 |
 | `MODEL_BUCKET_URI` | 制品桶名，默认 `models` |
 | `ARTIFACT_SIGNER` / `ARTIFACT_HMAC_SECRET` | `hmac`（dev）/ `cosign` |
-| `GATE_RUNNER` / `GATE_GOLDEN` | **[P0-1]** `subprocess` / `file` |
+| `GATE_RUNNER` / `GATE_GOLDEN` | **[P0-1]** `file` / `subprocess` / `k8s`（见下） |
+| `GATE_NAMESPACE` / `GATE_IMAGE` / `GATE_ARTIFACTS_PVC` / `GATE_ARTIFACT_MOUNT` | `k8s` 模式：Job 命名空间、镜像、共享 PVC、挂载点（默认 `release-artifacts` / `/artifacts`） |
+| `GATE_SERVICE_ACCOUNT` / `GATE_TASKSPEC_MOUNT` | `k8s` 模式：Job 的 SA 与 TaskSpec 挂载路径 |
+| `GATE_NODE_SELECTOR` / `GATE_TOLERATIONS` | `k8s` 模式：JSON，如 `{"gpu-model":"rtx-2080ti"}`（`local-path` RWO 必须同节点） |
 | `PROM_URL` | guardrail 指标源；不设则 guardrail 无数据（不会触发自动回滚） |
 | `GUARDRAIL_INTERVAL_S` / `WARMUP_N` / `CONTROLLER_ID` / `RELEASE_DRY_RUN` | 见 SPEC §9 |
 
@@ -218,16 +226,17 @@ make dev-api
 
 - 库：`biopulse`（业务）；MLflow MAY 单独建 `mlflow` 库。
 - 账号：业务账号只授予 `biopulse` 库权限；MUST NOT 使用超级用户。
-- **首次建库**：任一服务启动时 `create_all` 会建表（幂等）。建表后 MUST 立即引入 Alembic 并打基线 [P0-5]：
+- **建库 / 升级**：仓库已含 Alembic 基线（`alembic.ini`、`migrations/versions/0061c1191034_baseline_v0_1.py`）[P0-5]：
 
 ```bash
-pip install alembic
-alembic init migrations          # 在仓库根目录，target_metadata = biopulse_core.schema.metadata
-alembic revision --autogenerate -m "baseline v0.1"
-alembic stamp head               # 现有库标记为已在基线
+# 空库：直接建全部表
+PG_DSN=postgresql://biopulse:***@host:5432/biopulse make migrate
+# 已由 create_all 建过表的库：只打基线，不重复建
+PG_DSN=... alembic stamp head
 ```
 
   之后表结构变更 MUST：改 `biopulse_core/schema.py` → `alembic revision --autogenerate` → 人工审阅 → 在 SPEC 记录。
+  `tests/test_migrations.py` 会校验迁移与 `metadata` 无差异。
   届时 SHOULD 把各服务的 `create_schema=True` 改为仅在 SQLite / 测试时开启。
 - 备份：按 SPEC §13.3（全量 + WAL，RPO 15min）。
 
@@ -399,9 +408,9 @@ BIOPULSE_TRAIN_EXECUTOR=local airflow dags test train_to_serve 2026-12-05 \
                                       ── GATE_RUNNER=subprocess（门禁在控制器容器内以子进程执行）
 ```
 
-- 控制器 Deployment 需从 `bp-orchestration` 移到 `bp-online`（同命名空间才能挂同一 PVC），并加推理节点的 nodeSelector 与 toleration；
+- base 清单已按上图实现：控制器在 `bp-online`，挂 `model-registry` + `release-artifacts`，并带推理节点 nodeSelector / toleration；
 - 有 RWX 存储（NFS / CephFS）时 MAY 保持命名空间分离，两边挂同一个 RWX 卷；
-- 子进程门禁占用控制器 CPU，SHOULD 为控制器设 `limits.cpu ≥ 2`；后续实现 K8sJobGateRunner 时，Gate Job 同样需要挂制品卷。
+- 子进程门禁占用控制器 CPU，base 设 `limits.cpu: 4`；切到 `GATE_RUNNER=k8s` 时，Gate Job 同样挂 `release-artifacts`（`GATE_ARTIFACTS_PVC`）。
 
 ### 9.2 Triton 镜像 [P0-4]
 
@@ -424,7 +433,7 @@ RUN pip install --no-cache-dir torch==2.3.1 --index-url https://download.pytorch
 | 步骤 | 操作 | Gate（通过才进入下一步） |
 | :---: | :--- | :--- |
 | 0 | 填写 §2 环境表；`bash bootstrap/preflight.sh` | 两节点 GPU、驱动、HAMi 状态有记录 |
-| 1 | 完成 §1.3 P0-1..P0-7 的修改（overlay） | `kubectl kustomize deploy/k8s/overlays/<env>` 无错误；`pytest` 全绿 |
+| 1 | 按 §1.3 复核 P0-1..P0-7（已实现）；填 `<env>` overlay 的镜像/Airflow 身份 | `kubectl kustomize deploy/k8s/overlays/<env>` 无错误；`pytest` 全绿 |
 | 2 | 建库、建桶、建 Redis DB；生成 `biopulse-secrets` | `psql -c 'select 1'`；`mc ls`；`redis-cli ping` |
 | 3 | 构建并推送镜像：platform（python）、web、trainer、spark、airflow、triton | 镜像 tag = git sha |
 | 4 | `kubectl apply -k deploy/k8s/overlays/<env>` | ocsr-api / release-controller `readyz` 200 |

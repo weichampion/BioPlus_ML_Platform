@@ -2042,7 +2042,6 @@ components:
       properties:
         image:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: Image
         options:
@@ -2058,7 +2057,6 @@ components:
       properties:
         image:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: Image
           description: PNG/JPEG/TIFF ≤ 20MB / ≤ 40MP

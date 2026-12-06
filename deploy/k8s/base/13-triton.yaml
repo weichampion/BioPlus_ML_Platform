@@ -32,15 +32,19 @@ spec:
           volumeMounts: [{name: model-registry, mountPath: /models}]
       containers:
         - name: triton
-          image: nvcr.io/nvidia/tritonserver:24.05-py3
+          # P0-4：官方 *-py3 不含 PyTorch，OCSR decoder 需要自定义镜像（见 deploy/docker/Dockerfile.triton）。
+          image: harbor.local/biopulse/triton:0.1.0
           args: ["tritonserver", "--model-repository=/models", "--model-control-mode=explicit",
                  "--load-model=ocsr_detector", "--load-model=ocsr_encoder", "--load-model=ocsr_decoder",
                  "--strict-model-config=true", "--metrics-port=8002",
                  "--pinned-memory-pool-byte-size=268435456", "--cuda-memory-pool-byte-size=0:536870912"]
           ports: [{name: http, containerPort: 8000}, {name: grpc, containerPort: 8001}, {name: metrics, containerPort: 8002}]
           resources:
-            requests: {cpu: "4", memory: 8Gi, nvidia.com/gpu: "1"}
-            limits: {cpu: "8", memory: 16Gi, nvidia.com/gpu: "1"}
+            # P0-3：HAMi 下整卡独占必须同时声明 gpucores=100 与 gpumem-percentage=100。
+            requests: {cpu: "4", memory: 8Gi, nvidia.com/gpu: "1",
+                       nvidia.com/gpucores: "100", nvidia.com/gpumem-percentage: "100"}
+            limits: {cpu: "8", memory: 16Gi, nvidia.com/gpu: "1",
+                     nvidia.com/gpucores: "100", nvidia.com/gpumem-percentage: "100"}
           startupProbe: {httpGet: {path: /v2/health/ready, port: 8000}, periodSeconds: 5, failureThreshold: 18}   # ≤ 90s 冷启动
           readinessProbe: {httpGet: {path: /v2/health/ready, port: 8000}, periodSeconds: 10}
           livenessProbe: {httpGet: {path: /v2/health/live, port: 8000}, periodSeconds: 20}

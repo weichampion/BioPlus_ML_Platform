@@ -12,8 +12,15 @@ resources:
   - 13-triton.yaml
   - 14-training.yaml
   - 15-spark.yaml
+  - 16-web.yaml
   - 20-networkpolicy.yaml
   - 30-kyverno-policies.yaml
 images:
   - name: harbor.local/biopulse/platform
+    newTag: 0.1.0
+  - name: harbor.local/biopulse/triton
+    newTag: 0.1.0
+  - name: harbor.local/biopulse/triton-seed
+    newTag: 0.1.0
+  - name: harbor.local/biopulse/web
     newTag: 0.1.0

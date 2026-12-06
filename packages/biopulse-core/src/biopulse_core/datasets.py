@@ -84,9 +84,12 @@ class DatasetCatalog:
 
     def previous(self, task_type: str, before_version: str) -> dict | None:
         with self.engine.connect() as conn:
+            # created_at only has second precision on some engines (SQLite), so add a
+            # deterministic tie-breaker instead of relying on insertion order.
             row = conn.execute(select(datasets).where(datasets.c.task_type == task_type,
                                                       datasets.c.version != before_version)
-                               .order_by(datasets.c.created_at.desc()).limit(1)).mappings().first()
+                               .order_by(datasets.c.created_at.desc(), datasets.c.dataset_id.desc())
+                               .limit(1)).mappings().first()
         return dict(row) if row else None
 
     def items(self, did: str, split: str | None = None, limit: int = 100, cursor: str | None = None) -> list[dict]:

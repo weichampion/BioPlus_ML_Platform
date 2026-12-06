@@ -1,0 +1,45 @@
+# CIFAR-10 真实数据案例（SPEC §3.3 图像分类；与 pathology-classification 共用插件，仅 TaskSpec 不同）
+apiVersion: biopulse.ai/v1alpha1
+kind: TaskSpec
+metadata:
+  name: cifar10-classification
+  namespace: bp-training-path
+spec:
+  taskType: image_classification
+  input:
+    modality: image
+    shape: [3, 224, 224]
+    preprocess: biopulse.tasks.classification.preprocess:v1
+  output:
+    type: class_probabilities
+    classes: [airplane, automobile, bird, cat, deer, dog, frog, horse, ship, truck]
+  data:
+    split: stratified_group
+    groupKey: slide_id
+    leakageKeys: [patient_id]
+    ratios: {train: 0.8, val: 0.1, test: 0.1}
+  runtime:
+    backend: onnx
+    precision: fp32          # 真实 ResNet18 导出为 FP32；在线预处理 dtype 跟随此字段
+    maxBatch: 64
+    tritonModels: [cifar10_resnet18]
+    stages: {cifar10_resnet18: classifier}
+  metrics:
+    primary: macro_f1
+    slices: [cifar_split, class_id]
+    gates:
+      - macro_f1 >= 0.85
+      - ece <= 0.10
+      - p99_ms <= 100
+  slo: {p99Ms: 100, minRps: 50}
+  release:
+    strategy: canary
+    steps: [5, 25, 100]
+    guardrails: [error_rate, p99]
+    stepMinutes: 10
+  ui:
+    renderer: classification
+    editor: select
+  review:
+    confidenceThreshold: 0.7
+    auditSampleRate: 0.01

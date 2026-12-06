@@ -69,6 +69,33 @@ curl -X POST localhost:8080/v1/releases -H "Authorization: Bearer $TOKEN" -H 'Co
 
 完整流程、端口/适配器和**已知差距**见 [`docs/architecture/overview.md`](docs/architecture/overview.md)。
 
+## 真实案例（CIFAR-10，60k 真实图片）
+
+已完成一条**非合成数据**的纵向验证：CIFAR-10 60,000 张真实图片 → Spark `local[8]` 数据集构建 →
+ResNet18 迁移学习 → G1–G5 门禁 → 发布状态机 → 真实 HTTP 推理与并发压测。
+
+| 指标 | 结果 |
+| :--- | :--- |
+| 数据集 | 60,000 张；Spark 21.6s；train/val/test = 47,562 / 5,981 / 5,877 |
+| 训练 | val top1 95.80%，test macro-F1 96.62% |
+| 门禁 | G1–G5 全部通过；G3 模型级 P99 7.7ms / 198.6 rps |
+| 在线 | 300 张 test 图准确率 97.0%，0 错误；8 并发 119.3 rps / P99 86.4ms，0 错误 |
+| 容量边界 | 16 并发 P99 158ms → 单进程 CPU ONNX 已达上限 |
+
+完整命令、指标与下一步（GPU/Triton、HPA、容量保护、4h soak）见
+[`docs/REAL_CASE_CIFAR10.md`](docs/REAL_CASE_CIFAR10.md)；原始日志在
+[`docs/real-case/cifar10-run.log`](docs/real-case/cifar10-run.log)。
+
+```bash
+# 数据转换
+python scripts/import_cifar10.py --train /data/.../train.parquet --test /data/.../test.parquet \
+  --out /data/biopulse/raw/cifar10
+# 一条龙（发布 + 推理 + 压测）
+python scripts/run_real_case.py --workdir /data/biopulse/real-case/cifar10 \
+  --dataset-version cifar10-v1 --run-id cifar10-run-1 --semantic-version 1.0.3 \
+  --accuracy-samples 300 --load-requests 300 --concurrency 8
+```
+
 ## 真机启动
 
 ```bash
@@ -108,6 +135,8 @@ python -m biopulse_ml.gates run --artifact <artifact_dir> --task ocsr --layers G
 - TRT 构建需要目标 GPU；单卡上"零停机 + 每次重建 TRT"不成立。SPEC §9.6 的决策是：常规发布走 ONNX Runtime，TRT 走维护窗口或第二张卡。
 - 所有性能数字都是【估算】，必须用 `bench_train_step.py` / `perf_analyzer` 实测替换。
 - 已实现：API、发布控制器、job-worker、门禁、GPU Lease、Web 工作台；Triton/Kafka/MinIO/OIDC 适配器已写但**未在真实组件上验证**。
+- 真机 P0（DEVELOPMENT §1.3）已补齐：门禁执行器 `file/subprocess/k8s`、控制器与 Triton 共享模型仓库、HAMi 整卡独占、
+  Triton 自定义镜像（含 PyTorch）、Alembic 基线、Web 的 K8s 清单、Airflow 身份 overlay；仍需按 §10 Gate 在集群验证。
 - 数据→训练→发布→推理一条龙已在本地用 LocalEngine + CPU recipe + onnxruntime 跑通（`tests/test_data_to_serve_e2e.py`）；
   Spark 引擎、Airflow DAG、Iceberg、Swin-B OCSR recipe 已写但**未在 Spark/Airflow/GPU 上运行过**。
 - 未实现：Flink 流处理、无标注页面检测（Ray+Triton）、TRT 构建流水线、Ketcher、OTel/看板（见 overview §4）。

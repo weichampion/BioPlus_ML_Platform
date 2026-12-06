@@ -10,6 +10,7 @@ spec:
     limits.cpu: "12"
     limits.memory: 36Gi
     requests.nvidia.com/gpu: "1"
+    requests.nvidia.com/gpucores: "100"          # P0-3：Triton 整卡独占
 ---
 apiVersion: v1
 kind: LimitRange
@@ -70,6 +71,7 @@ spec:
     limits.cpu: "36"
     limits.memory: 96Gi
     requests.nvidia.com/gpu: "1"
+    requests.nvidia.com/gpucores: "100"          # P0-3：全量训练整卡独占
 ---
 apiVersion: v1
 kind: LimitRange
@@ -90,6 +92,7 @@ spec:
     limits.cpu: "24"
     limits.memory: 72Gi
     requests.nvidia.com/gpu: "1"
+    requests.nvidia.com/gpucores: "100"          # P0-3：全量训练整卡独占
 ---
 apiVersion: v1
 kind: LimitRange

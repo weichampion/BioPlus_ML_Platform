@@ -32,7 +32,7 @@ spec:
     - to: [{podSelector: {matchLabels: {app: redis}}}]
       ports: [{port: 6379}]
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-data}}}]       # PG/MinIO/Redpanda
-    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-orchestration}}}]
+    - to: [{podSelector: {matchLabels: {app: release-controller}}}]   # P0-2：控制器与 API 同命名空间
       ports: [{port: 8090}]
 ---
 apiVersion: networking.k8s.io/v1
@@ -58,7 +58,49 @@ spec:
   ingress:
     - from: [{podSelector: {matchLabels: {app: ocsr-api}}}]
       ports: [{port: 8001}]
-    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-orchestration}}}]   # 仅 controller 调 Repository API
+    - from: [{podSelector: {matchLabels: {app: release-controller}}}]   # 仅 controller 调 Repository API
       ports: [{port: 8000}]
     - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-observability}}}]
       ports: [{port: 8002}]
+
+---
+# release-controller（P0-1/P0-2）：写模型仓库 PVC、创建 Gate Job、读 PG/Redis/MinIO、调 Triton Admin。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: release-controller, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: release-controller}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: ocsr-api}}
+        # Airflow 的 request_release + 训练 Pod 的 release 回调
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-orchestration}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-training-ocsr}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-training-path}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-observability}}
+      ports: [{port: 8090}]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: triton-ocsr}}}]
+      ports: [{port: 8000}]
+    - to: [{podSelector: {matchLabels: {app: redis}}}]        # 05-config：redis.bp-online
+      ports: [{port: 6379}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-data}}}]   # PG / MinIO / Kafka
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-observability}}}]
+      ports: [{port: 9090}]                                    # PROM_URL（guardrail）
+    # Kubernetes API：创建 Gate Job；kube-apiserver 可能是 hostNetwork，无法用 namespaceSelector 表达。
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
+---
+# Web 工作台（P0-6）：只接受 Ingress 流量，/v1 反代到 ocsr-api。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: web, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: web}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+      ports: [{port: 8080}]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: ocsr-api}}}]
+      ports: [{port: 8080}]
