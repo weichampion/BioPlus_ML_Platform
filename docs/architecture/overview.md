@@ -1,5 +1,8 @@
 # 实现总览（v0.1）
 
+> 架构图：[`biopulse-architecture.drawio`](biopulse-architecture.drawio)（用 draw.io / diagrams.net 打开；
+> 第 1 页总体架构，第 2 页"数据 → 训练 → 发布 → 推理 → 反馈"流程与发布状态机）。
+
 > 规格：[`SPEC.md`](../../SPEC.md)。本文描述**已实现的代码**如何对应规格、怎么跑、还差什么。
 
 ## 1. 代码地图（SPEC §2.6）
