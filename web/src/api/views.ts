@@ -84,3 +84,57 @@ export interface Resources {
   training_jobs: Record<string, number>; inference: { inflight: Record<string, number>; limits: Record<string, number> };
   preemptions: { pending: number };
 }
+
+// ---- 工作台 / 运维控制台（C-23）
+export interface QueueEta extends QueueInfo { eta_s?: number }
+export interface MyQueueV2 extends Omit<MyQueue, "jobs"> {
+  estimate: { median_run_s: number; starts_now: boolean; next_position: number | null; next_eta_s: number };
+  usage: { gpu_hours_month: number; gpu_hours_quota: number };
+  jobs: (MyQueue["jobs"][number] & { queue?: QueueEta })[];
+}
+export interface TrainingTemplate { id: string; label: string; description?: string; configUri: string; estGpuHours?: number; default?: boolean }
+export interface TrainingRun {
+  training_run_id: string; mlflow_run_id: string; status: string; metrics: Record<string, number> | null;
+  repro_manifest: Record<string, any> | null; artifact_uri: string | null; created_at: string; finished_at: string | null;
+}
+export interface TrainingJob {
+  training_job_id: string; tenant: string; task_name: string; task_type: string; dataset_version: string; config_uri: string;
+  priority: string; auto_release: boolean; status: string; requested_by: string; orchestrator_ref: string | null;
+  created_at: string; finished_at: string | null; template?: string | null; runs?: TrainingRun[];
+  releases?: { release_id: string; semantic_version: string; state: string; canary_weight: number; created_at: string }[];
+}
+export interface DatasetRow {
+  dataset_id: string; version: string; task_type: string; task_spec: string; iceberg_snapshot: number; split_version: string;
+  manifest_sha256: string; counts: Record<string, number>; gate_passed: boolean; soft_warnings: number; created_at: string; gate_report?: any;
+}
+export interface RouteRef { release_id: string; semantic_version: string; runtime?: string }
+export interface ModelRoute {
+  task: string; task_type: string; model: string; runtime: string; canary_weight: number; stable: RouteRef | null; canary: RouteRef | null;
+}
+export interface ModelVersion {
+  release_id: string; semantic_version: string; state: string; canary_weight: number; dataset_version: string; runtime: string;
+  created_at: string; requested_by: string | null; training_run_id: string; training_job_id: string | null;
+  metrics: Record<string, number> | null; route: "stable" | "canary" | null;
+}
+export interface ModelVersions {
+  task: string; task_type: string; primary_metric: string; gates: string[]; slo: { p99Ms: number; minRps: number };
+  canary_weight: number; versions: ModelVersion[];
+}
+export interface Slo {
+  source: "prometheus" | "local"; window: string; requests: number | null; rps: number | null; p99_ms: number | null;
+  error_rate: number | null; targets: { error_rate: number; p99_ms: number }; error?: string;
+  models: { model: string; requests: number | null; rps: number | null; p99_ms: number | null; error_rate: number | null }[];
+}
+export interface ServiceRow {
+  task: string; task_type: string; model: string; stable: string | null; canary: string | null; canary_weight: number;
+  slo: { p99_ms: number; min_rps: number }; rps: number | null; requests: number | null; p99_ms: number | null; error_rate: number | null;
+}
+export interface PlatformAlert { level: "critical" | "warning" | "info"; kind: string; message: string; hint?: string }
+export interface Overview { as_of: string; slo: Slo; services: ServiceRow[]; alerts: PlatformAlert[] }
+export const QUOTA_FIELDS = ["max_concurrent_jobs", "max_queued_jobs", "gpu_hours_month", "daily_pages",
+  "interactive_rps", "interactive_burst", "batch_rps"] as const;
+export type QuotaField = (typeof QUOTA_FIELDS)[number];
+export interface TenantRow {
+  tenant_id: string; name: string; quota: Record<QuotaField, number | null>;
+  usage: { gpu_hours_month: number; cost_cny_month: number; pages_today: number; running: number; queued: number };
+}

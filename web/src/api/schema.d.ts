@@ -369,6 +369,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/models/{task}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Model Versions
+         * @description 模型库（C-23）：某能力的全部版本 + 训练指标 + 当前路由（稳定 / 灰度）。
+         */
+        get: operations["model_versions_v1_models__task__versions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/releases": {
         parameters: {
             query?: never;
@@ -479,7 +499,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List Tenants
+         * @description 租户与配额（C-23）：配额 + 本月 GPU·时 + 今日页数 + 当前运行 / 排队。
+         */
+        get: operations["list_tenants_v1_admin_tenants_get"];
         put?: never;
         /** Create Tenant */
         post: operations["create_tenant_v1_admin_tenants_post"];
@@ -487,6 +511,23 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/tenants/{tenant_id}/quota": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Quota */
+        patch: operations["update_quota_v1_admin_tenants__tenant_id__quota_patch"];
         trace?: never;
     };
     "/v1/admin/api-keys": {
@@ -695,6 +736,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Overview */
+        get: operations["overview_v1_admin_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -833,6 +891,23 @@ export interface components {
             /** Size */
             size: number;
         };
+        /** QuotaPatch */
+        QuotaPatch: {
+            /** Interactive Rps */
+            interactive_rps?: number | null;
+            /** Interactive Burst */
+            interactive_burst?: number | null;
+            /** Batch Rps */
+            batch_rps?: number | null;
+            /** Daily Pages */
+            daily_pages?: number | null;
+            /** Gpu Hours Month */
+            gpu_hours_month?: number | null;
+            /** Max Concurrent Jobs */
+            max_concurrent_jobs?: number | null;
+            /** Max Queued Jobs */
+            max_queued_jobs?: number | null;
+        };
         /** RollbackBody */
         RollbackBody: {
             /**
@@ -874,8 +949,16 @@ export interface components {
             task: string;
             /** Dataset Version */
             dataset_version: string;
-            /** Config Uri */
-            config_uri: string;
+            /**
+             * Config Uri
+             * @description 训练配置；与 template 二选一（C-23）
+             */
+            config_uri?: string | null;
+            /**
+             * Template
+             * @description TaskSpec.training.templates[].id
+             */
+            template?: string | null;
             /** Base Model */
             base_model?: string | null;
             /**
@@ -1782,6 +1865,43 @@ export interface operations {
             };
         };
     };
+    model_versions_v1_models__task__versions_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path: {
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_releases_v1_releases_get: {
         parameters: {
             query?: {
@@ -2040,6 +2160,39 @@ export interface operations {
             };
         };
     };
+    list_tenants_v1_admin_tenants_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     create_tenant_v1_admin_tenants_post: {
         parameters: {
             query?: never;
@@ -2059,6 +2212,45 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_quota_v1_admin_tenants__tenant_id__quota_patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuotaPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2551,6 +2743,39 @@ export interface operations {
         };
     };
     resources_v1_admin_resources_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    overview_v1_admin_overview_get: {
         parameters: {
             query?: never;
             header?: {

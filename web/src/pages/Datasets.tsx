@@ -1,21 +1,15 @@
-// 数据集与训练（SPEC §4.1 /datasets、/experiments 的最小版）：
-// 版本列表 + 门禁报告 + 样本/血缘；触发 Spark 构建（build_dataset DAG）与训练（train_to_serve DAG）
-import { useState } from "react";
-import { Alert, Button, Card, Descriptions, Drawer, Form, Input, Modal, Select, Space, Switch, Table, Tag, message } from "antd";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+// 数据集（SPEC §4.1 /datasets）：版本列表 + 门禁报告 + 样本 / 血缘。
+// 构建（Spark build_dataset DAG）与训练（train_to_serve DAG）都从「新建任务」提交（C-23）。
+import { Alert, Button, Card, Descriptions, Drawer, Space, Table, Tag, Typography } from "antd";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
-import { describeError } from "../api/errors";
-import { hasRole, useAuth } from "../auth";
-import { useTasks } from "../hooks";
-import { ExpediteButton } from "../components/Expedite";
-
-interface DatasetRow { dataset_id: string; version: string; task_type: string; task_spec: string; iceberg_snapshot: number;
-  split_version: string; manifest_sha256: string; counts: Record<string, number>; gate_passed: boolean;
-  soft_warnings: number; created_at: string; gate_report?: any }
-interface TrainingJob { training_job_id: string; task_name: string; dataset_version: string; status: string;
-  priority: string; orchestrator_ref: string | null; created_at: string; requested_by: string }
-
-const TJ_COLOR: Record<string, string> = { queued: "default", running: "processing", succeeded: "success", failed: "error" };
+import type { DatasetRow } from "../api/views";
+import { useAuth } from "../auth";
+import { useTaskLabel } from "../components/UnifiedTasks";
+import { PageHeader } from "../components/ui";
+import { useDatasets } from "../hooks";
+import { canTrain } from "../roles";
 
 function DatasetDrawer({ version, onClose }: { version: string; onClose: () => void }) {
   const d = useQuery({ queryKey: ["dataset", version], queryFn: async () =>
@@ -58,80 +52,34 @@ function DatasetDrawer({ version, onClose }: { version: string; onClose: () => v
 }
 
 export default function Datasets() {
-  const qc = useQueryClient();
   const { claims } = useAuth();
-  const canBuild = hasRole(claims, "ml-engineer", "admin");
-  const tasks = useTasks();
-  const [open, setOpen] = useState<string | null>(null);
-  const [buildOpen, setBuildOpen] = useState(false);
-  const [trainFor, setTrainFor] = useState<DatasetRow | null>(null);
-  const list = useQuery({ queryKey: ["datasets"], refetchInterval: 10_000,
-    queryFn: async () => ((await api.GET("/v1/datasets")).data as { items: DatasetRow[] }).items });
-  const jobs = useQuery({ queryKey: ["training-jobs"], refetchInterval: 10_000,
-    queryFn: async () => ((await api.GET("/v1/training-jobs")).data as { items: TrainingJob[] }).items });
-
-  async function submitBuild(v: { task: string; version: string; sources: string; split_version: string; train_after: boolean; config_uri?: string }) {
-    try {
-      await api.POST("/v1/datasets", { body: v });
-      message.success("已触发 Spark 构建（build_dataset）");
-      setBuildOpen(false);
-    } catch (e) { message.error(describeError(e)); }
-  }
-  async function submitTrain(v: { config_uri: string; semantic_version?: string; priority: string }) {
-    if (!trainFor) return;
-    const task = (tasks.data ?? []).find((t) => t.task_type === trainFor.task_type)?.name ?? trainFor.task_spec.split("@")[0];
-    try {
-      const r = (await api.POST("/v1/training-jobs", { body: { task, dataset_version: trainFor.version, auto_release: true, git_sha: "HEAD", ...v } })).data as any;
-      message.success(r.orchestrator?.triggered ? `已触发训练 ${r.training_job_id}` : `已排队（编排未就绪：${r.orchestrator?.error ?? "未配置"}）`);
-      setTrainFor(null);
-      qc.invalidateQueries({ queryKey: ["training-jobs"] });
-    } catch (e) { message.error(describeError(e)); }
-  }
+  const ml = canTrain(claims);
+  const label = useTaskLabel();
+  const [params, setParams] = useSearchParams();
+  const open = params.get("version");
+  const setOpen = (v: string | null) => { if (v) params.set("version", v); else params.delete("version"); setParams(params, { replace: true }); };
+  const list = useDatasets();
+  const trainLink = (r: DatasetRow) => `/new?kind=train&task=${encodeURIComponent(r.task_spec.split("@")[0])}&dataset=${encodeURIComponent(r.version)}`;
 
   return (
-    <Space direction="vertical" style={{ width: "100%" }} size="large">
-      <Card title="数据集版本" extra={canBuild && <Button type="primary" onClick={() => setBuildOpen(true)}>构建新版本</Button>}>
-        <Table rowKey="dataset_id" loading={list.isLoading} dataSource={list.data ?? []} size="small"
+    <>
+      <PageHeader title="数据集" subtitle="每个版本不可变：带门禁报告、样本和血缘（被哪些训练 / 发布用过）"
+        extra={ml && <Link to="/new?kind=data"><Button type="primary">构建新版本</Button></Link>} />
+      <Card styles={{ body: { padding: 0 } }}>
+        <Table rowKey="dataset_id" loading={list.isLoading} dataSource={list.data ?? []} scroll={{ x: 820 }}
           onRow={(r) => ({ onClick: () => setOpen(r.version), style: { cursor: "pointer" } })} columns={[
-            { title: "版本", dataIndex: "version" }, { title: "任务", dataIndex: "task_spec" },
+            { title: "版本", dataIndex: "version", render: (v: string) => <b>{v}</b> },
+            { title: "能力", dataIndex: "task_spec", render: (t: string) => <Space direction="vertical" size={0}>{label(t)}
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t}</Typography.Text></Space> },
             { title: "门禁", dataIndex: "gate_passed", render: (p: boolean, r: DatasetRow) => <>{p ? <Tag color="green">通过</Tag> : <Tag color="red">失败</Tag>}{r.soft_warnings > 0 && <Tag color="orange">{r.soft_warnings} 告警</Tag>}</> },
             { title: "train / val / test", render: (_: unknown, r: DatasetRow) => `${r.counts.train ?? 0} / ${r.counts.val ?? 0} / ${r.counts.test ?? 0}` },
-            { title: "快照", dataIndex: "iceberg_snapshot" },
+            { title: "切分", dataIndex: "split_version" },
             { title: "时间", dataIndex: "created_at", render: (t: string) => new Date(t).toLocaleString() },
-            { title: "", render: (_: unknown, r: DatasetRow) => canBuild && <a onClick={(e) => { e.stopPropagation(); setTrainFor(r); }}>训练</a> },
+            { title: "", render: (_: unknown, r: DatasetRow) => ml && r.gate_passed
+              && <Link to={trainLink(r)} onClick={(e) => e.stopPropagation()}>用它训练</Link> },
           ]} />
       </Card>
-      <Card title="训练任务">
-        <Table rowKey="training_job_id" loading={jobs.isLoading} dataSource={jobs.data ?? []} size="small" columns={[
-          { title: "任务", dataIndex: "training_job_id" }, { title: "TaskSpec", dataIndex: "task_name" },
-          { title: "数据集", dataIndex: "dataset_version" },
-          { title: "状态", dataIndex: "status", render: (s: string) => <Tag color={TJ_COLOR[s]}>{s}</Tag> },
-          { title: "编排", dataIndex: "orchestrator_ref" }, { title: "优先级", dataIndex: "priority" },
-          { title: "提交", dataIndex: "created_at", render: (t: string) => new Date(t).toLocaleString() },
-          { title: "", render: (_: unknown, t: TrainingJob) => canBuild && ["queued", "running"].includes(t.status)
-            && <ExpediteButton kind="training_job" id={t.training_job_id} /> },
-        ]} />
-      </Card>
       {open && <DatasetDrawer version={open} onClose={() => setOpen(null)} />}
-      <Modal open={buildOpen} title="构建数据集（Spark）" footer={null} onCancel={() => setBuildOpen(false)} destroyOnClose>
-        <Form layout="vertical" onFinish={submitBuild} initialValues={{ split_version: "v1", train_after: false }}>
-          <Form.Item name="task" label="TaskSpec" rules={[{ required: true }]}><Select options={(tasks.data ?? []).map((t) => ({ value: t.name }))} /></Form.Item>
-          <Form.Item name="version" label="版本（不可复用）" rules={[{ required: true }]}><Input placeholder="ocsr-v1.4" /></Form.Item>
-          <Form.Item name="sources" label="源清单 JSONL" rules={[{ required: true }]}><Input placeholder="s3://bronze/manifests/ocsr.jsonl" /></Form.Item>
-          <Form.Item name="split_version" label="切分版本"><Input /></Form.Item>
-          <Form.Item name="train_after" label="构建后自动训练" valuePropName="checked"><Switch /></Form.Item>
-          <Form.Item name="config_uri" label="训练配置（自动训练时）"><Input placeholder="s3://configs/ocsr/swinb_384.yaml" /></Form.Item>
-          <Button type="primary" htmlType="submit" block>提交</Button>
-        </Form>
-      </Modal>
-      <Modal open={!!trainFor} title={`在 ${trainFor?.version} 上训练`} footer={null} onCancel={() => setTrainFor(null)} destroyOnClose>
-        <Form layout="vertical" onFinish={submitTrain} initialValues={{ priority: "training-full" }}>
-          <Form.Item name="config_uri" label="训练配置" rules={[{ required: true }]}><Input placeholder="s3://configs/path/linear.yaml" /></Form.Item>
-          <Form.Item name="semantic_version" label="语义版本（缺省：stable patch + 1）"><Input placeholder="1.8.0" /></Form.Item>
-          <Form.Item name="priority" label="优先级"><Select options={["training-full", "training-hpo", "batch"].map((v) => ({ value: v }))} /></Form.Item>
-          <Button type="primary" htmlType="submit" block>提交训练</Button>
-        </Form>
-      </Modal>
-    </Space>
+    </>
   );
 }

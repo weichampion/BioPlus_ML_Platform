@@ -461,6 +461,8 @@ class UIRenderer(Protocol):
 
 ## 4.1 页面地图
 
+> 实现按 §17.7 C-23 分为「工作台」与「运维控制台」两个入口，路由以 C-23 为准。
+
 | 路由 | 角色 | 功能 | 优先级 |
 | :--- | :--- | :--- | :---: |
 | `/login` | 全部 | OIDC 登录 | P0 |
@@ -1889,6 +1891,7 @@ DDL 示例：`reference/release/schema.sql`。核心表：
 | C-20 | **异步任务排队**：优先级 `low/normal/high/urgent`（`urgent` 只能经审批获得）；调度顺序 = 优先级 → 租户当前运行数（公平）→ 提交时间；全局批处理槽位 `JOB_MAX_RUNNING`；每租户 `quotas.max_concurrent_jobs`（默认 2，urgent 不受限）与 `max_queued_jobs`（默认 50，超出返回 429 `queue_full`）；`GET /v1/jobs/{id}` 返回 `queue`（位置 / 阻塞原因），新增 `GET /v1/queue` | 用户同时提交过多任务时需要可见、公平、有背压的排队（FR-ARCH-03 的细化） |
 | C-21 | **审批式抢占**：`POST /v1/preemptions`（用户对自己的任务申请加急）→ 管理员 / SRE 查看评估（`/assessment`）后 `approve` / `reject`（申请人不能审批自己的申请）。批准后任务升为 `urgent`；**仅当资源不足**时：异步任务 → 暂停 1 个更低优先级的运行中任务（页间暂停，进度保留，自动恢复）；训练任务 → 让低优 GPU Lease 持有者 checkpoint 后让出。**FR-TEN-11 变更**：Lease 抢占不再自动发生，必须持有已批准的申请（`allow_preempt`）；FR-TEN-07 的次数限制审批也不能突破。新增表 `preemption_requests`、事件 `biopulse.scheduling.v1` | 高优任务在资源不足时优先处理，同时避免无审批的随意抢占 |
 | C-22 | **管理端资源视图** `GET /v1/admin/resources`：GPU 实际使用（Prometheus/DCGM）、分配（K8s API，含 HAMi `gpumem/gpucores` 与独占）、GPU Lease 与排队、批处理调度快照、在线并发、待审批数；ocsr-api 需只读 `nodes/pods` 的 ClusterRole | FR-PROD-07：SRE 能看到 GPU 使用、排队、抢占 |
+| C-23 | **前端按角色分为两个入口**（界面层，RBAC 不变）：「生物工程师 · 工作台」（viewer / annotator / ml-engineer：首页、新建任务、我的任务、复核队列、模型库、数据集、能力定义）与「管理员 · 运维控制台」（admin / sre：平台总览、资源与调度、加急审批、推理服务与发布、租户与配额）；页面地图 §4.1 相应调整（`/workspace`→`/new`、`/releases`→`/models` + `/admin/services`、`/admin/usage`→`/admin/tenants`，旧地址重定向）。配套后端：TaskSpec 新增可选 `training.templates[]`（id / label / configUri / estGpuHours / default），`POST /v1/training-jobs` 可传 `template` 代替 `config_uri`；`GET /v1/training-jobs/{id}` 增加 `runs`（指标 / 复现 manifest）与 `releases`；新增 `GET /v1/models/{task}/versions`、`GET /v1/admin/overview`（推理 SLO：Prometheus 优先，否则本实例累计；在线服务；告警）、`GET /v1/admin/tenants`、`PATCH /v1/admin/tenants/{id}/quota`（仅 admin，写审计，立即生效）；`GET /v1/queue` 增加 `estimate`（预计开始）与 `usage`（本月 GPU·时 / 额度） | SPEC 的 5 个角色在界面上合并为两类用户；工程师不只做识别，训练 / 数据集 / 模型与推理同一入口，且看不到 GPU / 节点；管理员关心平台性能 |
 | C-13 | 门禁层命名 `G1_export / G2_runtime / G3_perf / G4_quality / G5_classification`；G3 指标写入 `gates/metrics/`（不进 manifest） | §9.4 层名落地；保证门禁后制品 hash 不变 |
 
 ---

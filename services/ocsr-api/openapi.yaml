@@ -1261,6 +1261,65 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/models/{task}/versions:
+    get:
+      tags:
+      - platform
+      summary: Model Versions
+      description: 模型库（C-23）：某能力的全部版本 + 训练指标 + 当前路由（稳定 / 灰度）。
+      operationId: model_versions_v1_models__task__versions_get
+      parameters:
+      - name: task
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 30
+          title: Limit
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/releases:
     post:
       tags:
@@ -1679,6 +1738,104 @@ paths:
               $ref: '#/components/schemas/TenantBody'
       responses:
         '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - platform
+      summary: List Tenants
+      description: 租户与配额（C-23）：配额 + 本月 GPU·时 + 今日页数 + 当前运行 / 排队。
+      operationId: list_tenants_v1_admin_tenants_get
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/admin/tenants/{tenant_id}/quota:
+    patch:
+      tags:
+      - platform
+      summary: Update Quota
+      operationId: update_quota_v1_admin_tenants__tenant_id__quota_patch
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Tenant Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuotaPatch'
+      responses:
+        '200':
           description: Successful Response
           content:
             application/json:
@@ -2424,6 +2581,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/admin/overview:
+    get:
+      tags:
+      - scheduling
+      summary: Overview
+      operationId: overview_v1_admin_overview_get
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
 components:
   schemas:
     ApiKeyBody:
@@ -2627,6 +2827,59 @@ components:
       - filename
       - size
       title: PresignBody
+    QuotaPatch:
+      properties:
+        interactive_rps:
+          anyOf:
+          - type: integer
+            maximum: 10000.0
+            minimum: 1.0
+          - type: 'null'
+          title: Interactive Rps
+        interactive_burst:
+          anyOf:
+          - type: integer
+            maximum: 20000.0
+            minimum: 1.0
+          - type: 'null'
+          title: Interactive Burst
+        batch_rps:
+          anyOf:
+          - type: integer
+            maximum: 10000.0
+            minimum: 1.0
+          - type: 'null'
+          title: Batch Rps
+        daily_pages:
+          anyOf:
+          - type: integer
+            maximum: 10000000.0
+            minimum: 0.0
+          - type: 'null'
+          title: Daily Pages
+        gpu_hours_month:
+          anyOf:
+          - type: number
+            maximum: 100000.0
+            minimum: 0.0
+          - type: 'null'
+          title: Gpu Hours Month
+        max_concurrent_jobs:
+          anyOf:
+          - type: integer
+            maximum: 1000.0
+            minimum: 0.0
+          - type: 'null'
+          title: Max Concurrent Jobs
+        max_queued_jobs:
+          anyOf:
+          - type: integer
+            maximum: 100000.0
+            minimum: 0.0
+          - type: 'null'
+          title: Max Queued Jobs
+      type: object
+      title: QuotaPatch
     RollbackBody:
       properties:
         reason:
@@ -2675,8 +2928,18 @@ components:
           type: string
           title: Dataset Version
         config_uri:
-          type: string
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
           title: Config Uri
+          description: 训练配置；与 template 二选一（C-23）
+        template:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Template
+          description: TaskSpec.training.templates[].id
         base_model:
           anyOf:
           - type: string
@@ -2706,7 +2969,6 @@ components:
       required:
       - task
       - dataset_version
-      - config_uri
       title: TrainingJobBody
     ValidationError:
       properties:

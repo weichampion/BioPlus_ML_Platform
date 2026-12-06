@@ -14,7 +14,7 @@ from biopulse_core.db import utcnow
 from biopulse_core.errors import ApiError
 from biopulse_core.events import TOPIC_TRAINING
 from biopulse_core.ids import new_id
-from biopulse_core.schema import api_keys, jobs, quotas, tenants, training_jobs
+from biopulse_core.schema import api_keys, jobs, quotas, releases, tenants, training_jobs, training_runs
 from biopulse_tasks import get_plugin
 from fastapi import APIRouter, Depends, Header, Query
 from pydantic import BaseModel, Field, ValidationError
@@ -93,7 +93,9 @@ def create_task(doc: dict, p: Principal = Depends(principal), st: AppState = Dep
 class TrainingJobBody(BaseModel):
     task: str
     dataset_version: str
-    config_uri: str
+    config_uri: str | None = Field(default=None, min_length=1,
+                                   description="训练配置；与 template 二选一（C-23）")
+    template: str | None = Field(default=None, description="TaskSpec.training.templates[].id")
     base_model: str | None = None
     priority: str = Field("training-full", pattern="^(training-full|training-hpo|batch)$")
     auto_release: bool = True
@@ -118,6 +120,24 @@ def _tj_view(r: dict) -> dict:
     return {k: (v.isoformat() if isinstance(v, dt.datetime) else v) for k, v in r.items()}
 
 
+def _resolve_config(spec, body: TrainingJobBody) -> str:
+    """模板 → 配置路径（C-23）。显式 config_uri 优先（高级模式）。"""
+    if body.config_uri:
+        return body.config_uri
+    templates = spec.training.templates if spec.training else []
+    if body.template:
+        t = spec.training.template(body.template) if spec.training else None
+        if t is None:
+            raise ApiError("validation_failed", f"unknown training template {body.template}",
+                           details={"templates": [x.id for x in templates]})
+        return t.config_uri
+    default = next((t for t in templates if t.default), None)
+    if default is None:
+        raise ApiError("validation_failed", "config_uri or template is required",
+                       details={"templates": [x.id for x in templates]})
+    return default.config_uri
+
+
 @router.post("/v1/training-jobs", status_code=202)
 def submit_training(body: TrainingJobBody, idempotency_key: str | None = Header(default=None),
                     p: Principal = Depends(principal), st: AppState = Depends(get_state)):
@@ -126,9 +146,10 @@ def submit_training(body: TrainingJobBody, idempotency_key: str | None = Header(
         spec, version = st.specs.get_versioned(body.task)
     except KeyError as exc:
         raise ApiError("not_found", f"unknown task {body.task}") from exc
+    config_uri = _resolve_config(spec, body)
     tj_id = new_id("tj")
     row = dict(training_job_id=tj_id, tenant=p.tenant, task_type=spec.task_type.value, task_name=spec.name,
-               task_spec_version=version, dataset_version=body.dataset_version, config_uri=body.config_uri,
+               task_spec_version=version, dataset_version=body.dataset_version, config_uri=config_uri,
                base_model=body.base_model, priority=body.priority, auto_release=body.auto_release, status="queued",
                requested_by=p.sub, idempotency_key=idempotency_key)
     try:
@@ -146,7 +167,7 @@ def submit_training(body: TrainingJobBody, idempotency_key: str | None = Header(
     # 训练容器内获取 GPU Lease（FR-TEN-09）
     conf = {"training_job_id": tj_id, "task": spec.name, "tenant": p.tenant,
             "namespace": spec.namespace or "bp-training-ocsr", "dataset_version": body.dataset_version,
-            "config_uri": body.config_uri,
+            "config_uri": config_uri, "template": body.template,
             "semantic_version": body.semantic_version or _next_version(st, spec.model_key),
             "priority": body.priority, "auto_release": body.auto_release, "git_sha": body.git_sha}
     orchestrator = {"triggered": False}
@@ -197,7 +218,63 @@ def get_training(tj_id: str, p: Principal = Depends(principal), st: AppState = D
                 conn.execute(update(training_jobs).where(training_jobs.c.training_job_id == tj_id).values(
                     status=state, **({"finished_at": utcnow()} if state in TERMINAL_TJ else {})))
             row["status"] = state
-    return _tj_view(row)
+    out = _tj_view(row)
+    out.update(_training_outputs(st, tj_id))
+    out["template"] = _template_of(st, row)
+    return out
+
+
+def _template_of(st: AppState, row: dict) -> str | None:
+    try:
+        spec, _ = st.specs.get_versioned(row["task_name"])
+    except KeyError:
+        return None
+    for t in (spec.training.templates if spec.training else []):
+        if t.config_uri == row["config_uri"]:
+            return t.id
+    return None
+
+
+def _training_outputs(st: AppState, tj_id: str) -> dict:
+    """训练详情（C-23）：训练运行（指标 / 复现 manifest / MLflow）与由它产生的发布。"""
+    with st.engine.connect() as conn:
+        runs = [_tj_view(dict(r)) for r in conn.execute(
+            select(training_runs).where(training_runs.c.training_job_id == tj_id)
+            .order_by(training_runs.c.created_at)).mappings()]
+        rel = []
+        if runs:
+            rel = [_tj_view(dict(r)) for r in conn.execute(
+                select(releases.c.release_id, releases.c.semantic_version, releases.c.state,
+                       releases.c.canary_weight, releases.c.created_at, releases.c.training_run_id)
+                .where(releases.c.training_run_id.in_([r["training_run_id"] for r in runs]))).mappings()]
+    return {"runs": runs, "releases": rel}
+
+
+@router.get("/v1/models/{task}/versions")
+def model_versions(task: str, limit: int = Query(30, ge=1, le=100), p: Principal = Depends(principal),
+                   st: AppState = Depends(get_state)):
+    """模型库（C-23）：某能力的全部版本 + 训练指标 + 当前路由（稳定 / 灰度）。"""
+    try:
+        spec, _ = st.specs.get_versioned(task)
+    except KeyError as exc:
+        raise ApiError("not_found", "task not found") from exc
+    with st.engine.connect() as conn:
+        rows = [dict(r) for r in conn.execute(
+            select(releases.c.release_id, releases.c.semantic_version, releases.c.state, releases.c.canary_weight,
+                   releases.c.dataset_version, releases.c.runtime, releases.c.created_at, releases.c.requested_by,
+                   releases.c.training_run_id, training_runs.c.metrics, training_runs.c.training_job_id)
+            .select_from(releases.outerjoin(training_runs,
+                                            training_runs.c.training_run_id == releases.c.training_run_id))
+            .where(releases.c.model == spec.model_key)
+            .order_by(releases.c.created_at.desc()).limit(limit)).mappings()]
+    cfg = st.routes.refresh(spec.model_key)
+    stable = cfg.stable.release_id if cfg and cfg.stable else None
+    canary = cfg.canary.release_id if cfg and cfg.canary else None
+    for r in rows:
+        r["route"] = "stable" if r["release_id"] == stable else "canary" if r["release_id"] == canary else None
+    return {"task": spec.name, "task_type": spec.task_type.value, "primary_metric": spec.metrics.primary,
+            "gates": spec.metrics.gates, "slo": spec.slo.model_dump(by_alias=True),
+            "canary_weight": cfg.canary_weight if cfg else 0, "versions": [_tj_view(r) for r in rows]}
 
 
 # ----------------------------------------------------------------------------- 发布（代理）
@@ -333,6 +410,68 @@ def create_tenant(body: TenantBody, p: Principal = Depends(principal), st: AppSt
     except IntegrityError as exc:
         raise ApiError("conflict", "tenant exists") from exc
     return {"tenant_id": body.tenant_id}
+
+
+QUOTA_FIELDS = ("interactive_rps", "interactive_burst", "batch_rps", "daily_pages", "gpu_hours_month",
+                "max_concurrent_jobs", "max_queued_jobs")
+
+
+@router.get("/v1/admin/tenants")
+def list_tenants(p: Principal = Depends(principal), st: AppState = Depends(get_state)):
+    """租户与配额（C-23）：配额 + 本月 GPU·时 + 今日页数 + 当前运行 / 排队。"""
+    require(p, "admin", "sre")
+    now = utcnow()
+    gpu_hours = st.leases.gpu_hours(now.replace(day=1, hour=0, minute=0, second=0, microsecond=0), now)
+    snap = {t["tenant"]: t for t in st.scheduler.snapshot()["tenants"]}
+    rate = float(st.settings.extra.get("gpu_hour_cny", 0.96))
+    with st.engine.connect() as conn:
+        rows = [dict(r) for r in conn.execute(
+            select(tenants.c.tenant_id, tenants.c.name, *[quotas.c[f] for f in QUOTA_FIELDS])
+            .select_from(tenants.outerjoin(quotas, quotas.c.tenant_id == tenants.c.tenant_id))
+            .order_by(tenants.c.tenant_id)).mappings()]
+    items = []
+    for r in rows:
+        t = r["tenant_id"]
+        gh = round(gpu_hours.get(t, 0.0), 3)
+        quota = {f: r[f] for f in QUOTA_FIELDS}
+        items.append({"tenant_id": t, "name": r["name"], "quota": quota,
+                      "usage": {"gpu_hours_month": gh, "cost_cny_month": round(gh * rate, 2),
+                                "pages_today": st.quota.pages_used(t),
+                                "running": snap.get(t, {}).get("running", 0),
+                                "queued": snap.get(t, {}).get("queued", 0)}})
+    return {"as_of": now.isoformat(), "items": items}
+
+
+class QuotaPatch(BaseModel):
+    interactive_rps: int | None = Field(default=None, ge=1, le=10_000)
+    interactive_burst: int | None = Field(default=None, ge=1, le=20_000)
+    batch_rps: int | None = Field(default=None, ge=1, le=10_000)
+    daily_pages: int | None = Field(default=None, ge=0, le=10_000_000)
+    gpu_hours_month: float | None = Field(default=None, ge=0, le=100_000)
+    max_concurrent_jobs: int | None = Field(default=None, ge=0, le=1000)
+    max_queued_jobs: int | None = Field(default=None, ge=0, le=100_000)
+
+
+@router.patch("/v1/admin/tenants/{tenant_id}/quota")
+def update_quota(tenant_id: str, body: QuotaPatch, p: Principal = Depends(principal),
+                 st: AppState = Depends(get_state)):
+    require(p, "admin")
+    changes = body.model_dump(exclude_none=True)
+    if not changes:
+        raise ApiError("validation_failed", "no quota fields to update")
+    with st.engine.begin() as conn:
+        if conn.execute(select(tenants.c.tenant_id).where(tenants.c.tenant_id == tenant_id)).first() is None:
+            raise ApiError("not_found", "tenant not found")
+        before = conn.execute(select(quotas).where(quotas.c.tenant_id == tenant_id)).mappings().first()
+        if before is None:
+            conn.execute(insert(quotas).values(tenant_id=tenant_id, **changes))
+        else:
+            conn.execute(update(quotas).where(quotas.c.tenant_id == tenant_id).values(**changes))
+        write_audit(conn, actor=p.sub, tenant=tenant_id, action="quota.update", resource=tenant_id,
+                    detail={"changes": changes, "before": {k: before[k] for k in changes} if before else None})
+        row = conn.execute(select(quotas).where(quotas.c.tenant_id == tenant_id)).mappings().first()
+    st.quota.invalidate(tenant_id)
+    return {"tenant_id": tenant_id, "quota": {f: row[f] for f in QUOTA_FIELDS}}
 
 
 class ApiKeyBody(BaseModel):

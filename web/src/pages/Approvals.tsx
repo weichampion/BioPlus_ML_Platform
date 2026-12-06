@@ -1,4 +1,5 @@
-// 加急审批：管理员 / SRE 审批（先看资源评估：是否不足、会暂停谁）；普通用户查看 / 撤回自己的申请
+// 加急审批（运维控制台）：管理员 / SRE 先看资源评估（是否不足、会暂停谁）再批准 / 驳回。
+// ExpediteRequests：工作台「我的任务 → 加急申请」，申请人查看 / 撤回自己的申请（C-23）。
 import { useState } from "react";
 import { Alert, Button, Card, Col, Descriptions, Empty, Input, List, Modal, Row, Segmented, Space, Spin, Table, Tag, Typography, message } from "antd";
 import { CheckOutlined, CloseOutlined, ThunderboltOutlined } from "@ant-design/icons";
@@ -7,7 +8,8 @@ import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { describeError } from "../api/errors";
 import type { PreemptionRequest } from "../api/views";
-import { hasRole, useAuth } from "../auth";
+import { useAuth } from "../auth";
+import { isOperator } from "../roles";
 import { PageHeader } from "../components/ui";
 
 const STATUS: Record<string, { color: string; label: string }> = {
@@ -17,7 +19,7 @@ const STATUS: Record<string, { color: string; label: string }> = {
 
 function targetLink(r: PreemptionRequest) {
   return r.target_kind === "job" ? <Link to={`/jobs/${r.target_id}`}>任务 {r.target_id.slice(-12)}</Link>
-    : <span>训练 {r.target_id.slice(-12)}</span>;
+    : <Link to={`/trainings/${r.target_id}`}>训练 {r.target_id.slice(-12)}</Link>;
 }
 
 function Assessment({ id }: { id: string }) {
@@ -47,11 +49,48 @@ function Assessment({ id }: { id: string }) {
   );
 }
 
+function RequestList({ items, loading, approver, onCancel }:
+  { items: PreemptionRequest[]; loading: boolean; approver?: boolean; onCancel?: (r: PreemptionRequest) => void }) {
+  return (
+    <List loading={loading} dataSource={items} locale={{ emptyText: "暂无记录" }} renderItem={(r) => (
+      <List.Item actions={[r.status === "pending" && onCancel && <a key="c" onClick={() => onCancel(r)}>撤回</a>]}>
+        <List.Item.Meta
+          title={<Space>{targetLink(r)}<Tag color={STATUS[r.status].color}>{STATUS[r.status].label}</Tag>{approver && <Tag>{r.tenant}</Tag>}</Space>}
+          description={<Space direction="vertical" size={2}>
+            <span>{r.requested_by}：{r.reason}</span>
+            {r.decided_by && <span>审批人 {r.decided_by}{r.decision_note ? `：${r.decision_note}` : ""} · {r.decided_at && new Date(r.decided_at).toLocaleString()}</span>}
+            {!!r.victims?.length && <span>已暂停 / 让出：{r.victims.map((v) => <Tag key={v.id}>{v.kind === "job" ? "任务" : "训练"} {v.id.slice(-10)}</Tag>)}</span>}
+          </Space>} />
+        <Typography.Text type="secondary">{new Date(r.created_at).toLocaleString()}</Typography.Text>
+      </List.Item>
+    )} />
+  );
+}
+
+/** 工作台：我的加急申请（只看本租户、可撤回未审批的）。 */
+export function ExpediteRequests() {
+  const qc = useQueryClient();
+  const list = useQuery({ queryKey: ["preemptions", "mine"], refetchInterval: 10_000,
+    queryFn: async () => ((await api.GET("/v1/preemptions")).data as { items: PreemptionRequest[] }).items });
+  async function cancel(r: PreemptionRequest) {
+    try {
+      await api.POST("/v1/preemptions/{request_id}/cancel", { params: { path: { request_id: r.request_id } } });
+      qc.invalidateQueries({ queryKey: ["preemptions"] });
+    } catch (e) { message.error(describeError(e)); }
+  }
+  return (
+    <>
+      <Alert type="info" showIcon style={{ marginBottom: 12 }} message="在排队或运行中的任务上点「申请加急」提交；管理员批准后任务会优先执行。" />
+      <RequestList items={list.data ?? []} loading={list.isLoading} onCancel={cancel} />
+    </>
+  );
+}
+
 export default function Approvals() {
   const { claims } = useAuth();
-  const approver = hasRole(claims, "admin", "sre");
+  const approver = isOperator(claims);
   const qc = useQueryClient();
-  const [view, setView] = useState<string>(approver ? "pending" : "all");
+  const [view, setView] = useState<string>("pending");
   const list = useQuery({ queryKey: ["preemptions", view], refetchInterval: 10_000,
     queryFn: async () => ((await api.GET("/v1/preemptions", { params: { query: { status: view === "all" ? undefined : view } } })).data as
       { items: PreemptionRequest[] }).items });
@@ -79,18 +118,10 @@ export default function Approvals() {
       },
     });
   }
-  async function cancel(r: PreemptionRequest) {
-    try {
-      await api.POST("/v1/preemptions/{request_id}/cancel", { params: { path: { request_id: r.request_id } } });
-      qc.invalidateQueries({ queryKey: ["preemptions"] });
-    } catch (e) { message.error(describeError(e)); }
-  }
-
   const items = list.data ?? [];
   return (
     <>
-      <PageHeader title={approver ? "加急审批" : "我的加急申请"}
-        subtitle={approver ? "只有资源不足时才会暂停低优先级任务；被暂停任务的进度会保留并自动继续" : "在任务列表 / 任务详情中点击「申请加急」提交"}
+      <PageHeader title="加急审批" subtitle="只有资源不足时才会暂停低优先级任务；被暂停任务的进度会保留并自动继续"
         extra={<Segmented value={view} onChange={(v) => setView(String(v))} options={[
           { value: "pending", label: "待审批" }, { value: "executed", label: "已执行" }, { value: "approved", label: "已批准" },
           { value: "rejected", label: "已驳回" }, { value: "all", label: "全部" }]} />} />
@@ -116,20 +147,7 @@ export default function Approvals() {
           </Row>
         )
       ) : (
-        <Card>
-          <List loading={list.isLoading} dataSource={items} locale={{ emptyText: "暂无记录" }} renderItem={(r) => (
-            <List.Item actions={[r.status === "pending" && !approver && <a key="c" onClick={() => cancel(r)}>撤回</a>]}>
-              <List.Item.Meta
-                title={<Space>{targetLink(r)}<Tag color={STATUS[r.status].color}>{STATUS[r.status].label}</Tag>{approver && <Tag>{r.tenant}</Tag>}</Space>}
-                description={<Space direction="vertical" size={2}>
-                  <span>{r.requested_by}：{r.reason}</span>
-                  {r.decided_by && <span>审批人 {r.decided_by}{r.decision_note ? `：${r.decision_note}` : ""} · {r.decided_at && new Date(r.decided_at).toLocaleString()}</span>}
-                  {!!r.victims?.length && <span>已暂停 / 让出：{r.victims.map((v) => <Tag key={v.id}>{v.kind === "job" ? "任务" : "训练"} {v.id.slice(-10)}</Tag>)}</span>}
-                </Space>} />
-              <Typography.Text type="secondary">{new Date(r.created_at).toLocaleString()}</Typography.Text>
-            </List.Item>
-          )} />
-        </Card>
+        <Card><RequestList items={items} loading={list.isLoading} approver /></Card>
       )}
     </>
   );

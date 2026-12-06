@@ -51,6 +51,7 @@ class TenantQuota:
     daily_pages: int = 20_000
     max_concurrent_jobs: int = 2        # 同时运行的异步任务（调度器执行，C-20）
     max_queued_jobs: int = 50           # 排队上限：超过即 429 背压
+    gpu_hours_month: float = 200.0      # 月度训练 GPU·时额度（C-23：工作台展示用量 / 额度）
 
 
 @dataclass(frozen=True)
@@ -103,11 +104,15 @@ class QuotaService:
                 row = conn.execute(select(quotas).where(quotas.c.tenant_id == tenant)).mappings().first()
             if row:
                 q = TenantQuota(row["interactive_rps"], row["interactive_burst"], row["batch_rps"], row["daily_pages"],
-                                row["max_concurrent_jobs"], row["max_queued_jobs"])
+                                row["max_concurrent_jobs"], row["max_queued_jobs"], float(row["gpu_hours_month"]))
         except Exception:  # noqa: BLE001 - PG 不可用用默认值（SPEC §13.1）
             log.warning("quota lookup failed; using defaults", exc_info=True)
         self._cache[tenant] = (time.monotonic(), q)
         return q
+
+    def invalidate(self, tenant: str) -> None:
+        """配额修改后立即生效（本实例）；其他实例在 cache_ttl_s 内收敛。"""
+        self._cache.pop(tenant, None)
 
     def check_rate(self, tenant: str, priority: str) -> Decision:
         q = self.quota(tenant)

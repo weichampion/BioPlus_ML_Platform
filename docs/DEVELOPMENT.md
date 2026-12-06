@@ -625,3 +625,17 @@ curl -s $API/v1/usage  -H "Authorization: Bearer $TOKEN" | jq '.leases'
 ```bash
 PG_DSN=postgresql://... alembic upgrade head      # 29731b668760：jobs/quotas 新列 + preemption_requests
 ```
+
+## 15. 前端：工作台与运维控制台（v0.3，SPEC §17.7 C-23）
+
+| 入口 | 角色 | 路由 |
+| :--- | :--- | :--- |
+| 生物工程师 · 工作台 | viewer / annotator / ml-engineer | `/home` `/new` `/jobs` `/jobs/:id` `/trainings/:id` `/queue` `/review/:id` `/models` `/datasets` `/taskspecs` |
+| 管理员 · 运维控制台 | admin / sre | `/admin` `/admin/resources` `/admin/approvals` `/admin/services` `/admin/tenants` |
+
+- 登录后 admin / sre 落到 `/admin`，其他人落到 `/home`；同时拥有两类角色的人在右上角用户菜单里切换。菜单隐藏只是展示，后端仍按 RBAC 校验。
+- **训练模板**：在 TaskSpec 里加 `training.templates`（见 `tasks/cifar10-classification.yaml`），「新建任务 → 训练」就能直接选模板；没有模板的能力需在「高级设置」里填配置路径。`configUri` 必须是训练容器能读到的路径（本地相对路径或 `s3://`）。
+- **平台总览的 SLO**：配了 `PROM_URL` 时查询 Prometheus（最近 5 分钟，按模型下钻）；没配时显示本 API 实例启动以来的累计值，页面会标出数据源。目标值：错误率 ≤ 0.5%、P99 ≤ 900 ms（SPEC §1.6）。
+- **MLflow 链接**：构建前端时设 `VITE_MLFLOW_URL=https://mlflow.example`，训练详情里的实验记录会变成可点击链接。
+- **配额**：`租户与配额` 页修改后本实例立即生效，其他 ocsr-api 实例在配额缓存 TTL 内收敛。
+

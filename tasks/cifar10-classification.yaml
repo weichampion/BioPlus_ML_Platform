@@ -43,3 +43,22 @@ spec:
   review:
     confidenceThreshold: 0.7
     auditSampleRate: 0.01
+  # 训练模板（C-23）：前端「新建任务 → 训练」直接选，不必手填配置路径；估算 GPU·时按单卡 3090
+  training:
+    templates:
+      - id: quick
+        label: 快速验证
+        description: 1 轮，确认数据和链路可用
+        configUri: configs/cifar10-resnet18-quick.yaml
+        estGpuHours: 0.1
+      - id: standard
+        label: 标准
+        description: 4 轮，预训练 ResNet18 迁移学习
+        configUri: configs/cifar10-resnet18.yaml
+        estGpuHours: 0.3
+        default: true
+      - id: accurate
+        label: 高精度
+        description: 12 轮，较低学习率
+        configUri: configs/cifar10-resnet18-accurate.yaml
+        estGpuHours: 1.0

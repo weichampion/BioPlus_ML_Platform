@@ -5,16 +5,16 @@ import { Alert, Button, Card, Descriptions, Drawer, Input, Modal, Slider, Space,
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { describeError } from "../api/errors";
-import type { Release } from "../api/views";
-import { hasRole, useAuth } from "../auth";
+import type { ModelRoute, Release } from "../api/views";
+import { PageHeader } from "../components/ui";
+import { useAuth } from "../auth";
+import { canRelease } from "../roles";
 
-const STATE_COLOR: Record<string, string> = {
+export const STATE_COLOR: Record<string, string> = {
   CANARY: "processing", SUCCEEDED: "success", ROLLED_BACK: "warning", GATE_FAILED: "error", LOAD_FAILED: "error",
   WARMUP_FAILED: "error", FAILED: "error", REJECTED: "error",
 };
 
-interface ModelRoute { task: string; model: string; runtime: string; canary_weight: number;
-  stable: { release_id: string; semantic_version: string } | null; canary: { release_id: string; semantic_version: string } | null }
 
 function GateReports({ rel }: { rel: Release }) {
   const step = rel.steps?.find((s) => s.step === "GATE_REPORT");
@@ -32,10 +32,10 @@ function GateReports({ rel }: { rel: Release }) {
   );
 }
 
-function ReleaseDrawer({ id, onClose }: { id: string; onClose: () => void }) {
+export function ReleaseDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const qc = useQueryClient();
   const { claims } = useAuth();
-  const canOperate = hasRole(claims, "ml-engineer", "admin", "sre");
+  const canOperate = canRelease(claims);
   const q = useQuery({ queryKey: ["release", id], refetchInterval: 3000,
     queryFn: async () => (await api.GET("/v1/releases/{release_id}", { params: { path: { release_id: id } } })).data as Release });
   const [weight, setWeight] = useState<number | null>(null);
@@ -112,6 +112,7 @@ export default function Releases() {
     queryFn: async () => ((await api.GET("/v1/releases", { params: { query: { limit: 50 } } })).data as { items: Release[] }).items });
   return (
     <Space direction="vertical" style={{ width: "100%" }} size="large">
+      <PageHeader title="推理服务与发布" subtitle="全平台在线模型与发布记录；指标异常或发布卡住时可调整灰度或回滚（操作写审计）" />
       <Card title="线上路由">
         <Table rowKey="model" size="small" pagination={false} dataSource={models.data ?? []} columns={[
           { title: "任务", dataIndex: "task" },

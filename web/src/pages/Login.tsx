@@ -3,10 +3,11 @@ import { Button, Card, Checkbox, Divider, Form, Input, Space, Typography, messag
 import { ExperimentOutlined, SafetyOutlined, ThunderboltOutlined, CloudServerOutlined } from "@ant-design/icons";
 import { useLocation, useNavigate } from "react-router-dom";
 import { authStore, finishOidcLogin, oidcEnabled, startOidcLogin } from "../auth";
+import { landing } from "../roles";
 
 const ROLES = ["viewer", "annotator", "ml-engineer", "sre", "admin"];
 const FEATURES = [
-  { icon: <ThunderboltOutlined />, title: "上传即识别", text: "单图同步返回，PDF 自动排队异步处理" },
+  { icon: <ThunderboltOutlined />, title: "推理 · 训练 · 数据集", text: "一个入口提交，任务类型由能力定义自动生成" },
   { icon: <CloudServerOutlined />, title: "优先级调度", text: "租户公平排队；紧急任务经审批可优先处理" },
   { icon: <SafetyOutlined />, title: "可追溯发布", text: "门禁、灰度、10 秒回滚，全程审计" },
 ];
@@ -18,7 +19,7 @@ export default function Login() {
 
   useEffect(() => {
     if (loc.pathname === "/login/callback") {
-      finishOidcLogin(new URLSearchParams(loc.search)).then(() => nav("/dashboard")).catch(() => message.error("登录失败"));
+      finishOidcLogin(new URLSearchParams(loc.search)).then(() => nav(landing(authStore.get().claims))).catch(() => message.error("登录失败"));
     }
   }, [loc, nav]);
 
@@ -28,7 +29,7 @@ export default function Login() {
       const res = await fetch("/v1/dev/token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(v) });
       if (!res.ok) throw new Error();
       authStore.login((await res.json()).access_token);
-      nav("/dashboard");
+      nav(landing(authStore.get().claims));
     } catch {
       message.error("开发登录不可用（仅 AUTH_MODE=dev）");
     } finally {

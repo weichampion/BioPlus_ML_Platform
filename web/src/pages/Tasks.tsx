@@ -5,7 +5,7 @@ import { useTasks } from "../hooks";
 export default function Tasks() {
   const q = useTasks();
   return (
-    <Card title="任务（TaskSpec）" loading={q.isLoading}>
+    <Card title="能力定义（TaskSpec）" loading={q.isLoading}>
       <Collapse items={(q.data ?? []).map((t) => ({
         key: t.name,
         label: <Space><b>{t.name}</b><Tag>{t.task_type}</Tag><Tag color="blue">v{t.version}</Tag>

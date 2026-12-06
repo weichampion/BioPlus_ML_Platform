@@ -10,11 +10,13 @@
 - POST /v1/preemptions/{id}/approve      批准（资源不足时才暂停低优任务）；申请人不能审批自己的申请
 - POST /v1/preemptions/{id}/reject
 - GET  /v1/admin/resources               GPU（DCGM 使用 + K8s/HAMi 分配）、GPU Lease、调度队列、在线并发、待审批数
+- GET  /v1/admin/overview                平台总览（C-23）：推理 SLO、在线服务、告警
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import math
 import threading
 import time
 from collections import Counter
@@ -24,13 +26,14 @@ from biopulse_core.db import utcnow
 from biopulse_core.errors import ApiError
 from biopulse_core.preemption import PreemptionError
 from biopulse_core.resources import collect
-from biopulse_core.schema import jobs, preemption_requests, training_jobs
+from biopulse_core.schema import jobs, preemption_requests, releases, training_jobs
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from ..auth import Principal, require
 from ..deps import get_state, principal
+from ..slo import collect_slo
 from ..state import AppState
 
 router = APIRouter(tags=["scheduling"])
@@ -75,10 +78,41 @@ def my_queue(p: Principal = Depends(principal), st: AppState = Depends(get_state
                                     "holder": lease["job_id"]}
             elif lease["job_id"] == t["training_job_id"]:
                 t["holding_gpu"] = lease["gpu_id"]
+    run_s = _median_run_s(st)
+    for j in mine:
+        if j.get("queue") and j["queue"].get("position"):
+            j["queue"]["eta_s"] = _eta(j["queue"]["position"], snap["capacity"], run_s)
+    tenant_running = sum(1 for j in mine if j["status"] == "running")
+    free_now = snap["running"] < snap["capacity"] and tenant_running < q.max_concurrent_jobs
+    now = utcnow()
+    gh = st.leases.gpu_hours(now.replace(day=1, hour=0, minute=0, second=0, microsecond=0), now).get(p.tenant, 0.0)
     return {"tenant": p.tenant, "limits": {"max_concurrent_jobs": q.max_concurrent_jobs,
                                            "max_queued_jobs": q.max_queued_jobs},
             "cluster": {"capacity": snap["capacity"], "running": snap["running"], "queued": snap["queued"]},
+            # 新提交的预估（C-23）：给工作台「预计开始」用；按近 24h 任务运行时长中位数粗估
+            "estimate": {"median_run_s": run_s, "starts_now": free_now,
+                         "next_position": None if free_now else snap["queued"] + 1,
+                         "next_eta_s": 0 if free_now else _eta(snap["queued"] + 1, snap["capacity"], run_s)},
+            "usage": {"gpu_hours_month": round(gh, 3), "gpu_hours_quota": q.gpu_hours_month},
             "jobs": mine, "training_jobs": tj}
+
+
+DEFAULT_RUN_S = 120.0
+
+
+def _median_run_s(st: AppState) -> float:
+    since = utcnow() - dt.timedelta(hours=24)
+    with st.engine.connect() as conn:
+        rows = conn.execute(select(jobs.c.started_at, jobs.c.finished_at).where(
+            jobs.c.status == "succeeded", jobs.c.finished_at >= since, jobs.c.started_at.isnot(None))
+            .order_by(jobs.c.finished_at.desc()).limit(200)).all()
+    d = sorted((f - s).total_seconds() for s, f in rows if s and f)
+    return round(d[len(d) // 2], 1) if d else DEFAULT_RUN_S
+
+
+def _eta(position: int, capacity: int, run_s: float) -> float:
+    """第 position 位大约要等几轮：每轮 capacity 个槽位各跑完一个任务。"""
+    return round(math.ceil(position / max(capacity, 1)) * run_s, 1)
 
 
 # ----------------------------------------------------------------------------- 加急申请
@@ -192,3 +226,75 @@ def resources(p: Principal = Depends(principal), st: AppState = Depends(get_stat
                       "note": "当前 API 实例的在途请求；集群级请看 Prometheus ocsr_inflight_requests"},
         "preemptions": {"pending": int(pending or 0)},
     }
+
+
+# ----------------------------------------------------------------------------- 管理端：平台总览（C-23）
+ALERT_ORDER = {"critical": 0, "warning": 1, "info": 2}
+
+
+def _alerts(st: AppState, slo: dict, gpu: dict, snap: dict) -> list[dict]:
+    out: list[dict] = []
+    t = slo.get("targets", {})
+    if slo.get("error_rate") is not None and slo["error_rate"] > t.get("error_rate", 1):
+        out.append({"level": "critical", "kind": "slo_error_rate",
+                    "message": f"推理错误率 {slo['error_rate'] * 100:.2f}% 超过目标 {t['error_rate'] * 100:.1f}%"})
+    if slo.get("p99_ms") is not None and slo["p99_ms"] > t.get("p99_ms", math.inf):
+        out.append({"level": "warning", "kind": "slo_p99",
+                    "message": f"推理 P99 {slo['p99_ms']:.0f} ms 超过目标 {t['p99_ms']:.0f} ms"})
+    if snap["oldest_wait_s"] >= 1800:
+        out.append({"level": "critical", "kind": "queue_wait",
+                    "message": f"最久的排队任务已等待 {snap['oldest_wait_s'] / 60:.0f} 分钟",
+                    "hint": "考虑调高 JOB_MAX_RUNNING 或处理加急申请"})
+    elif snap["queued"] > snap["capacity"]:
+        out.append({"level": "warning", "kind": "queue_backlog",
+                    "message": f"批处理排队 {snap['queued']} 个，超过槽位数 {snap['capacity']}"})
+    for d in gpu.get("devices", []):
+        if d.get("temp_c") is not None and d["temp_c"] >= 85:
+            out.append({"level": "warning", "kind": "gpu_temp",
+                        "message": f"{d['node']} GPU{d['index']} 温度 {d['temp_c']:.0f}°C"})
+    for e in gpu.get("errors", []):
+        out.append({"level": "warning", "kind": "gpu_source", "message": f"GPU 数据源 {e['source']} 不可用"})
+    if slo.get("error"):
+        out.append({"level": "warning", "kind": "metrics_source", "message": "Prometheus 不可用，SLO 为本实例数据"})
+    now = utcnow()
+    gh = st.leases.gpu_hours(now.replace(day=1, hour=0, minute=0, second=0, microsecond=0), now)
+    for tenant, used in gh.items():
+        budget = st.quota.quota(tenant).gpu_hours_month
+        if budget and used >= 0.9 * budget:
+            out.append({"level": "info", "kind": "quota_gpu_hours",
+                        "message": f"租户 {tenant} 本月 GPU·时已用 {used / budget * 100:.0f}%"})
+    with st.engine.connect() as conn:
+        failed = conn.execute(select(releases.c.release_id, releases.c.model, releases.c.semantic_version,
+                                     releases.c.state).where(
+            releases.c.state.in_(["FAILED", "ROLLING_BACK"]),
+            releases.c.updated_at >= now - dt.timedelta(hours=24))).mappings().all()
+        pending = conn.execute(select(func.count()).where(preemption_requests.c.status == "pending")).scalar() or 0
+    for r in failed:
+        out.append({"level": "warning", "kind": "release",
+                    "message": f"发布 {r['model']} {r['semantic_version']} 处于 {r['state']}"})
+    if pending:
+        out.append({"level": "info", "kind": "preemption", "message": f"{pending} 个加急申请待审批"})
+    return sorted(out, key=lambda a: ALERT_ORDER[a["level"]])
+
+
+@router.get("/v1/admin/overview")
+def overview(p: Principal = Depends(principal), st: AppState = Depends(get_state)):
+    require(p, *APPROVERS)
+    slo = collect_slo()
+    gpu = _gpus(st)
+    snap = st.scheduler.snapshot()
+    by_model = {m["model"]: m for m in slo.get("models", [])}
+    services = []
+    for spec, _ in st.specs.list():
+        cfg = st.routes.refresh(spec.model_key)
+        m = by_model.get(spec.model_key, {})
+        services.append({
+            "task": spec.name, "task_type": spec.task_type.value, "model": spec.model_key,
+            "stable": cfg.stable.semantic_version if cfg and cfg.stable else None,
+            "canary": cfg.canary.semantic_version if cfg and cfg.canary else None,
+            "canary_weight": cfg.canary_weight if cfg else 0,
+            "slo": {"p99_ms": spec.slo.p99_ms, "min_rps": spec.slo.min_rps},
+            "rps": m.get("rps"), "requests": m.get("requests"), "p99_ms": m.get("p99_ms"),
+            "error_rate": m.get("error_rate")})
+    return {"as_of": utcnow().isoformat(), "slo": slo, "services": services,
+            "alerts": _alerts(st, slo, gpu, snap)}

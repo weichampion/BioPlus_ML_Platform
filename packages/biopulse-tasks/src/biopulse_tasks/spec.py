@@ -119,6 +119,33 @@ class ReviewSpec(_Model):
     audit_sample_rate: float = Field(default=0.01, alias="auditSampleRate", ge=0, le=1)
 
 
+class TrainingTemplate(_Model):
+    """训练模板（SPEC §17.7 C-23）：前端「快速 / 标准 / 高精度」，用户不必手填配置路径。"""
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")
+    label: str
+    description: str = ""
+    config_uri: str = Field(alias="configUri", min_length=1)
+    est_gpu_hours: float | None = Field(default=None, alias="estGpuHours", ge=0)
+    default: bool = False
+
+
+class TrainingSpec(_Model):
+    templates: list[TrainingTemplate] = Field(default_factory=list)
+
+    @field_validator("templates")
+    @classmethod
+    def _unique(cls, v: list[TrainingTemplate]) -> list[TrainingTemplate]:
+        ids = [t.id for t in v]
+        if len(ids) != len(set(ids)):
+            raise ValueError("training.templates ids must be unique")
+        if sum(t.default for t in v) > 1:
+            raise ValueError("at most one training template can be default")
+        return v
+
+    def template(self, template_id: str) -> TrainingTemplate | None:
+        return next((t for t in self.templates if t.id == template_id), None)
+
+
 class TaskSpec(_Model):
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,62}$")
     namespace: str | None = None
@@ -132,6 +159,7 @@ class TaskSpec(_Model):
     release: ReleaseSpec
     ui: UiSpec
     review: ReviewSpec = Field(default_factory=ReviewSpec)
+    training: TrainingSpec | None = None
 
     @model_validator(mode="after")
     def _classification_needs_classes(self) -> TaskSpec:
