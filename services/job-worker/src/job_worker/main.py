@@ -53,20 +53,28 @@ def main() -> None:  # pragma: no cover - 进程入口
         while True:
             miner.run_once()
 
-    inferencer = HttpPageInferencer(os.environ.get("OCSR_API_URL", "http://ocsr-api:8080"),
-                                    worker_credentials(settings))
-    worker = JobWorker(engine=engine, store=store, redis_client=redis_client, bus=bus, inferencer=inferencer,
-                       config=WorkerConfig(owner=owner,
-                                           max_inflight_pages=int(os.environ.get("MAX_INFLIGHT_PAGES", "4")),
-                                           gpu_tokens=int(os.environ.get("GPU_QUEUE_TOKENS", "8")),
-                                           capacity=int(os.environ.get("JOB_MAX_RUNNING", "8"))))
+    inferencer = HttpPageInferencer(
+        os.environ.get("OCSR_API_URL", "http://ocsr-api:8080"),
+        worker_credentials(settings),
+        timeout_s=float(os.environ.get("WORKER_PAGE_TIMEOUT_S", "30.0")),
+    )
+    worker = JobWorker(
+        engine=engine,
+        store=store,
+        redis_client=redis_client,
+        bus=bus,
+        inferencer=inferencer,
+        config=WorkerConfig(
+            owner=owner,
+            max_inflight_pages=int(os.environ.get("MAX_INFLIGHT_PAGES", "4")),
+            gpu_tokens=int(os.environ.get("GPU_QUEUE_TOKENS", "16")),
+            capacity=int(os.environ.get("JOB_MAX_RUNNING", "8")),
+            worker_concurrency=int(os.environ.get("WORKER_CONCURRENCY", "4")),
+            aging_s=float(os.environ.get("JOB_AGING_SECONDS", "0")),
+        ),
+    )
 
-    async def loop():
-        while True:
-            if not await worker.run_once():
-                await asyncio.sleep(1.0)
-
-    asyncio.run(loop())
+    asyncio.run(worker.run_pool())
 
 
 if __name__ == "__main__":  # pragma: no cover

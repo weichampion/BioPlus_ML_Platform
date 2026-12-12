@@ -1,0 +1,157 @@
+# 融合集群私有仓库已有的真实 DECIMER-V2 分子结构识别引擎镜像，以原生 K8s Pod 运行于 bp-online
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: decimer-ocsr-script
+  namespace: bp-online
+data:
+  decimer_server.py: |
+    from __future__ import annotations
+    import io, os, tempfile, time
+    import numpy as np
+    import uvicorn
+    from fastapi import FastAPI, File, HTTPException, UploadFile
+    from PIL import Image
+    try:
+        from rdkit import Chem, RDLogger
+        RDLogger.DisableLog("rdApp.*")
+    except Exception:
+        Chem = None
+    app = FastAPI(title="BioPulse DECIMER OCSR", version="decimer-v2")
+    _STARTED = time.time()
+
+    def _canonical(smiles: str) -> dict:
+        raw = (smiles or "").strip()
+        if not raw or Chem is None:
+            return {"smiles_canonical": raw, "inchikey": None, "valid": False}
+        mol = Chem.MolFromSmiles(raw)
+        if mol is None:
+            return {"smiles_canonical": raw, "inchikey": None, "valid": False}
+        return {"smiles_canonical": Chem.MolToSmiles(mol), "inchikey": Chem.MolToInchiKey(mol), "valid": True}
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "engine": "decimer", "model": "DECIMER-V2", "uptime_seconds": int(time.time() - _STARTED)}
+
+    @app.post("/predict")
+    async def predict(image: UploadFile = File(...)):
+        data = await image.read()
+        if not data:
+            raise HTTPException(status_code=400, detail="empty image")
+        try:
+            pil = Image.open(io.BytesIO(data)).convert("RGB")
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"invalid image: {exc}")
+        tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+        tmp.close()
+        try:
+            pil.save(tmp.name, "PNG")
+            from DECIMER import predict_SMILES
+            started = time.perf_counter()
+            smiles = predict_SMILES(tmp.name)
+            elapsed = int((time.perf_counter() - started) * 1000)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"DECIMER failed: {exc}")
+        finally:
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+        info = _canonical(str(smiles) if smiles else "")
+        if not info["smiles_canonical"]:
+            raise HTTPException(status_code=422, detail="DECIMER returned empty SMILES")
+        return {"engine": "decimer", "model": "DECIMER-V2", "smiles": info["smiles_canonical"],
+                "smiles_canonical": info["smiles_canonical"], "inchikey": info["inchikey"],
+                "valid": info["valid"], "confidence": 0.93 if info["valid"] else 0.35,
+                "bbox": [0.02, 0.02, 0.98, 0.98], "elapsed_ms": elapsed,
+                "image": {"width": pil.width, "height": pil.height}}
+
+    if __name__ == "__main__":
+        uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("OCSR_PORT", "19000")), log_level="info")
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decimer-ocsr
+  namespace: bp-online
+  labels:
+    app: decimer-ocsr
+    biopulse.ai/tenant: platform
+    biopulse.ai/project: serving
+    biopulse.ai/workload: ocsr-engine
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: decimer-ocsr
+  template:
+    metadata:
+      labels:
+        app: decimer-ocsr
+        biopulse.ai/tenant: platform
+        biopulse.ai/project: serving
+        biopulse.ai/run-id: static
+        biopulse.ai/workload: ocsr-engine
+    spec:
+      priorityClassName: online-critical
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: decimer
+          image: 192.168.1.17:30500/ocsr/backend@sha256:25a44b2fc8794453bc956b92b328962b8b74a4d03a0730d23043ab88ffa43878
+          command: ["python", "-u", "/opt/biopulse/ocsr/decimer_server.py"]
+          ports:
+            - name: http
+              containerPort: 19000
+          env:
+            - name: OCSR_PORT
+              value: "19000"
+            - name: HOME
+              value: "/tmp"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 19000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              cpu: "4"
+              memory: 6Gi
+          volumeMounts:
+            - name: script
+              mountPath: /opt/biopulse/ocsr
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: decimer-ocsr-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: decimer-ocsr
+  namespace: bp-online
+spec:
+  selector:
+    app: decimer-ocsr
+  ports:
+    - name: http
+      port: 19000
+      targetPort: 19000

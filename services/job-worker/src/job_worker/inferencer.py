@@ -20,8 +20,10 @@ class PageError(Exception):
 
 
 class HttpPageInferencer:  # pragma: no cover - 需要运行中的 API
-    def __init__(self, base_url: str, credentials: dict[str, str], timeout_s: float = 10.0) -> None:
-        self.client = httpx.AsyncClient(base_url=base_url, timeout=timeout_s,
+    def __init__(self, base_url: str, credentials: dict[str, str], timeout_s: float = 30.0,
+                 max_connections: int = 256) -> None:
+        limits = httpx.Limits(max_connections=max_connections, max_keepalive_connections=min(64, max_connections))
+        self.client = httpx.AsyncClient(base_url=base_url, timeout=timeout_s, limits=limits,
                                         headers={**credentials, "X-Request-Priority": "batch"})
 
     async def __call__(self, *, task, image, tenant, job_id, page_no, image_uri, options):

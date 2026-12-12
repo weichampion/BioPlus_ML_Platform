@@ -168,18 +168,40 @@ class LocalObjectStore:
 
 
 class S3ObjectStore:  # pragma: no cover - 需要 MinIO
-    def __init__(self, endpoint: str, access_key: str, secret_key: str, bucket_prefix: str = "") -> None:
+    def __init__(self, endpoint: str, access_key: str, secret_key: str, bucket_prefix: str = "",
+                 public_endpoint: str = "", max_pool_connections: int = 64) -> None:
         import boto3  # noqa: PLC0415
         from botocore.config import Config  # noqa: PLC0415
 
-        self.client = boto3.client(
-            "s3", endpoint_url=endpoint, aws_access_key_id=access_key, aws_secret_access_key=secret_key,
-            config=Config(signature_version="s3v4", retries={"max_attempts": 3, "mode": "standard"}),
-        )
+        cfg = Config(signature_version="s3v4", s3={"addressing_style": "path"},
+                     max_pool_connections=max_pool_connections,
+                     retries={"max_attempts": 3, "mode": "standard"})
+        self.endpoint = endpoint.rstrip("/")
+        self.public_endpoint = (public_endpoint or endpoint).rstrip("/")
+        self.client = boto3.client("s3", endpoint_url=self.endpoint, aws_access_key_id=access_key,
+                                   aws_secret_access_key=secret_key, config=cfg)
+        self._presign_client = (self.client if self.public_endpoint == self.endpoint else
+                                boto3.client("s3", endpoint_url=self.public_endpoint, aws_access_key_id=access_key,
+                                             aws_secret_access_key=secret_key, config=cfg))
         self.prefix = bucket_prefix
 
     def _b(self, bucket: str) -> str:
+        if self.prefix and bucket.startswith(self.prefix):
+            return bucket
         return f"{self.prefix}{bucket}"
+
+    def ensure_buckets(self, buckets: tuple[str, ...] = BUCKETS) -> list[str]:
+        from botocore.exceptions import ClientError  # noqa: PLC0415
+
+        created = []
+        for b in buckets:
+            real = self._b(b)
+            try:
+                self.client.head_bucket(Bucket=real)
+            except ClientError:
+                self.client.create_bucket(Bucket=real)
+                created.append(real)
+        return created
 
     def put_bytes(self, bucket, key, data, *, overwrite=False, content_type="application/octet-stream"):
         if not overwrite and self.exists(bucket, key):
@@ -207,14 +229,14 @@ class S3ObjectStore:  # pragma: no cover - 需要 MinIO
         return int(self.client.head_object(Bucket=self._b(bucket), Key=key)["ContentLength"])
 
     def presign_put(self, bucket, key, expires=900, content_type="application/octet-stream"):
-        url = self.client.generate_presigned_url(
+        url = self._presign_client.generate_presigned_url(
             "put_object", Params={"Bucket": self._b(bucket), "Key": key, "ContentType": content_type},
             ExpiresIn=expires)
         return {"url": url, "method": "PUT", "headers": {"Content-Type": content_type},
                 "expires_at": int(time.time()) + expires}
 
     def presign_get(self, bucket, key, expires=900):
-        return self.client.generate_presigned_url(
+        return self._presign_client.generate_presigned_url(
             "get_object", Params={"Bucket": self._b(bucket), "Key": key}, ExpiresIn=expires)
 
     def uri(self, bucket, key):
@@ -228,7 +250,19 @@ class S3ObjectStore:  # pragma: no cover - 需要 MinIO
 
 
 def make_object_store(settings, public_base_url: str = "http://localhost:8080") -> ObjectStore:
+    import os  # noqa: PLC0415
+
     if settings.object_store == "s3":
-        return S3ObjectStore(settings.minio_endpoint, settings.minio_access_key, settings.minio_secret_key)
+        store = S3ObjectStore(
+            settings.minio_endpoint,
+            settings.minio_access_key,
+            settings.minio_secret_key,
+            bucket_prefix=os.environ.get("S3_BUCKET_PREFIX", ""),
+            public_endpoint=os.environ.get("S3_PUBLIC_ENDPOINT", ""),
+            max_pool_connections=int(os.environ.get("S3_MAX_POOL_CONNECTIONS", "64")),
+        )
+        if os.environ.get("S3_AUTO_CREATE_BUCKETS", "0") == "1":
+            store.ensure_buckets()
+        return store
     return LocalObjectStore(settings.object_store_root, signing_secret=settings.internal_token,
                             public_base_url=public_base_url)

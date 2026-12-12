@@ -25,7 +25,7 @@ from typing import Literal
 from biopulse_core.db import utcnow
 from biopulse_core.errors import ApiError
 from biopulse_core.preemption import PreemptionError
-from biopulse_core.resources import collect
+from biopulse_core.resources import collect, collect_cluster
 from biopulse_core.schema import jobs, preemption_requests, releases, training_jobs
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
@@ -41,6 +41,8 @@ APPROVERS = ("admin", "sre")
 _ERR = {"not_found": "not_found", "conflict": "conflict", "invalid_request": "invalid_request"}
 _gpu_cache: dict = {"at": 0.0, "data": None}
 _gpu_lock = threading.Lock()
+_cluster_cache: dict = {"at": 0.0, "data": None}
+_cluster_lock = threading.Lock()
 
 
 def _raise(exc: PreemptionError):
@@ -65,10 +67,12 @@ def my_queue(p: Principal = Depends(principal), st: AppState = Depends(get_state
             select(training_jobs.c.training_job_id, training_jobs.c.status, training_jobs.c.task_name)
             .where(training_jobs.c.tenant == p.tenant, training_jobs.c.status.in_(["queued", "running"]))).mappings()]
     snap = st.scheduler.snapshot()
+    queued_ids = [j["job_id"] for j in mine if j["status"] == "queued"]
+    positions = st.scheduler.queue_positions(queued_ids) if queued_ids else {}
     for j in mine:
         j["created_at"] = _iso(j["created_at"])
         if j["status"] == "queued":
-            j["queue"] = st.scheduler.queue_position(j["job_id"])
+            j["queue"] = positions.get(j["job_id"])
     leases = st.leases.status()
     for t in tj:   # 训练任务：是否在等 GPU、排第几
         for lease in leases:
@@ -196,6 +200,17 @@ def _gpus(st: AppState, ttl_s: float = 10.0) -> dict:
     return data
 
 
+def _cluster(st: AppState, ttl_s: float = 10.0) -> dict:
+    with _cluster_lock:
+        if _cluster_cache["data"] is not None and time.monotonic() - _cluster_cache["at"] < ttl_s \
+                and _cluster_cache.get("sources") is st.cluster_sources:
+            return _cluster_cache["data"]
+    data = collect_cluster(st.cluster_sources)
+    with _cluster_lock:
+        _cluster_cache.update(at=time.monotonic(), data=data, sources=st.cluster_sources)
+    return data
+
+
 @router.get("/v1/admin/resources")
 def resources(p: Principal = Depends(principal), st: AppState = Depends(get_state)):
     require(p, *APPROVERS)
@@ -216,6 +231,7 @@ def resources(p: Principal = Depends(principal), st: AppState = Depends(get_stat
     return {
         "as_of": utcnow().isoformat(),
         "gpu": _gpus(st),
+        "cluster": _cluster(st),
         "leases": leases,
         "scheduler": st.scheduler.snapshot(),
         "jobs_24h": {"finished": len(finished), "by_status": dict(Counter(r["status"] for r in finished)),
@@ -223,7 +239,11 @@ def resources(p: Principal = Depends(principal), st: AppState = Depends(get_stat
                      "wait_p95_s": round(waits[int(len(waits) * 0.95) - 1], 1) if len(waits) >= 20 else None},
         "training_jobs": tj,
         "inference": {"inflight": dict(orch.inflight), "limits": dict(orch.limits),
-                      "note": "当前 API 实例的在途请求；集群级请看 Prometheus ocsr_inflight_requests"},
+                      "queued": dict(getattr(orch, "queued", {})),
+                      "queue_limits": dict(getattr(orch, "queue_limits", {})),
+                      "stats": dict(getattr(orch, "stats", {})),
+                      "backend": dict(getattr(orch.backend, "stats", {})),
+                      "note": "当前 API 实例的在途与微批状态；集群级请看 Prometheus ocsr_inflight_requests"},
         "preemptions": {"pending": int(pending or 0)},
     }
 
@@ -232,7 +252,7 @@ def resources(p: Principal = Depends(principal), st: AppState = Depends(get_stat
 ALERT_ORDER = {"critical": 0, "warning": 1, "info": 2}
 
 
-def _alerts(st: AppState, slo: dict, gpu: dict, snap: dict) -> list[dict]:
+def _alerts(st: AppState, slo: dict, gpu: dict, snap: dict, cluster: dict | None = None) -> list[dict]:
     out: list[dict] = []
     t = slo.get("targets", {})
     if slo.get("error_rate") is not None and slo["error_rate"] > t.get("error_rate", 1):
@@ -254,6 +274,29 @@ def _alerts(st: AppState, slo: dict, gpu: dict, snap: dict) -> list[dict]:
                         "message": f"{d['node']} GPU{d['index']} 温度 {d['temp_c']:.0f}°C"})
     for e in gpu.get("errors", []):
         out.append({"level": "warning", "kind": "gpu_source", "message": f"GPU 数据源 {e['source']} 不可用"})
+    cluster = cluster or {}
+    for n in cluster.get("nodes", []):
+        if not n.get("ready"):
+            out.append({"level": "critical", "kind": "node_not_ready",
+                        "message": f"节点 {n.get('name')} 未 Ready"})
+    problems = (cluster.get("pods") or {}).get("problems") or []
+    if problems:
+        worst = problems[0]
+        out.append({"level": "warning", "kind": "pod_problem",
+                    "message": f"{len(problems)} 个 Pod 异常；例如 {worst['namespace']}/{worst['pod']} "
+                               f"({worst['phase']} / {worst['reason']})"})
+    for e in cluster.get("errors", []):
+        out.append({"level": "warning", "kind": "cluster_source",
+                    "message": f"集群数据源 {e['source']} 不可用: {e['error'][:120]}"})
+    totals = cluster.get("totals") or {}
+    if totals.get("cpu_used") is not None and totals.get("cpu_cores"):
+        if totals["cpu_used"] / totals["cpu_cores"] >= 0.9:
+            out.append({"level": "warning", "kind": "cpu_pressure",
+                        "message": f"集群 CPU 使用率 {totals['cpu_used'] / totals['cpu_cores'] * 100:.0f}%"})
+    if totals.get("memory_used") is not None and totals.get("memory_mb"):
+        if totals["memory_used"] / totals["memory_mb"] >= 0.9:
+            out.append({"level": "warning", "kind": "memory_pressure",
+                        "message": f"集群内存使用率 {totals['memory_used'] / totals['memory_mb'] * 100:.0f}%"})
     if slo.get("error"):
         out.append({"level": "warning", "kind": "metrics_source", "message": "Prometheus 不可用，SLO 为本实例数据"})
     now = utcnow()
@@ -282,6 +325,7 @@ def overview(p: Principal = Depends(principal), st: AppState = Depends(get_state
     require(p, *APPROVERS)
     slo = collect_slo()
     gpu = _gpus(st)
+    cluster = _cluster(st)
     snap = st.scheduler.snapshot()
     by_model = {m["model"]: m for m in slo.get("models", [])}
     services = []
@@ -297,4 +341,4 @@ def overview(p: Principal = Depends(principal), st: AppState = Depends(get_state
             "rps": m.get("rps"), "requests": m.get("requests"), "p99_ms": m.get("p99_ms"),
             "error_rate": m.get("error_rate")})
     return {"as_of": utcnow().isoformat(), "slo": slo, "services": services,
-            "alerts": _alerts(st, slo, gpu, snap)}
+            "alerts": _alerts(st, slo, gpu, snap, cluster)}

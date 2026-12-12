@@ -1,0 +1,24 @@
+# Volcano 批处理与多租户公平队列（融合集群 volcano-system v1.15.3，SPEC §17.7 C-25）
+apiVersion: scheduling.volcano.sh/v1beta1
+kind: Queue
+metadata:
+  name: bp-online
+spec:
+  weight: 10
+  reclaimable: false
+---
+apiVersion: scheduling.volcano.sh/v1beta1
+kind: Queue
+metadata:
+  name: bp-training
+spec:
+  weight: 5
+  reclaimable: true
+---
+apiVersion: scheduling.volcano.sh/v1beta1
+kind: Queue
+metadata:
+  name: bp-batch
+spec:
+  weight: 3
+  reclaimable: true

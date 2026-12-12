@@ -191,19 +191,32 @@ class LocalOnnxModelServer:
         return (ref.triton_name, ref.version) in self.sessions
 
     def load(self, ref: ModelRef) -> None:
+        import os  # noqa: PLC0415
+
         import onnxruntime as ort  # noqa: PLC0415
 
         p = self._path(ref)
         if not p.exists():
             raise ModelServerError(f"{p} not found (only ONNX models are supported locally)")
         try:
-            import os  # noqa: PLC0415
-
             so = ort.SessionOptions()
             so.intra_op_num_threads = max(1, min(8, os.cpu_count() or 1))
             so.inter_op_num_threads = 1
-            self.sessions[(ref.triton_name, ref.version)] = ort.InferenceSession(
-                str(p), sess_options=so, providers=["CPUExecutionProvider"])
+            mode = os.environ.get("ORT_PROVIDERS", "auto").strip().lower()
+            avail = set(ort.get_available_providers())
+            sess = None
+            if mode in ("auto", "cuda", "gpu") and "CUDAExecutionProvider" in avail:
+                try:
+                    cand = ort.InferenceSession(str(p), sess_options=so,
+                                                providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+                    if cand.get_providers()[0] == "CUDAExecutionProvider":
+                        sess = cand
+                except Exception:  # noqa: BLE001
+                    if mode in ("cuda", "gpu"):
+                        raise
+            if sess is None:
+                sess = ort.InferenceSession(str(p), sess_options=so, providers=["CPUExecutionProvider"])
+            self.sessions[(ref.triton_name, ref.version)] = sess
         except Exception as exc:  # noqa: BLE001 - onnxruntime 抛多种异常
             raise ModelServerError(f"failed to load {ref}: {exc}") from exc
 
@@ -226,4 +239,15 @@ class LocalOnnxModelServer:
                 "latency_ms": (time.perf_counter() - t0) * 1000}
 
     def memory(self) -> MemoryStatus:
+        import subprocess  # noqa: PLC0415
+
+        try:
+            r = subprocess.run(["nvidia-smi", "--query-gpu=memory.total,memory.used",
+                                "--format=csv,noheader,nounits"],
+                               capture_output=True, text=True, timeout=3, check=False)
+            if r.returncode == 0 and r.stdout.strip():
+                first = r.stdout.strip().splitlines()[0].split(",")
+                return MemoryStatus(int(float(first[0].strip())), int(float(first[1].strip())))
+        except Exception as exc:  # noqa: BLE001
+            log.debug("nvidia-smi memory probe skipped: %s", exc)
         return MemoryStatus(self.total_mb, 0)

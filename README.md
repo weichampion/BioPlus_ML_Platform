@@ -96,6 +96,17 @@ python scripts/run_real_case.py --workdir /data/biopulse/real-case/cifar10 \
   --accuracy-samples 300 --load-requests 300 --concurrency 8
 ```
 
+## 管理端集群资源视图
+
+`admin` / `sre` 登录后落地 `/admin`，`/admin/resources` 展示真实 K8s 集群状态：
+
+- 节点：Ready、角色、CPU/内存 used/allocatable、Pod 数、GPU 物理卡 / HAMi vGPU 槽位
+- 工作负载：命名空间 Pod 统计、异常 Pod（CrashLoopBackOff / ImagePullBackOff / Pending）、重启次数
+- ResourceQuota、GPU Lease、批处理队列、在线并发与待审批数
+
+实现：`KubernetesClusterSource`（`packages/biopulse-core/src/biopulse_core/resources.py`）+ `K8S_CLUSTER_SOURCE=1`；
+集群内使用只读 ClusterRole `biopulse-resource-viewer`（`deploy/k8s/base/10-ocsr-api.yaml`），宿主机使用 kubeconfig。
+
 ## 真机启动
 
 ```bash

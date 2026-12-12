@@ -246,6 +246,11 @@ class OcsrServing:
 
         def _post() -> list[dict]:
             post = OcsrPostprocessor(self.spec, analyzer=pool.analyze)
+            if "smiles" in dec:
+                raw_smiles = [s.decode("utf-8") if isinstance(s, bytes | np.bytes_) else str(s)
+                              for s in np.asarray(dec["smiles"]).reshape(-1)]
+                return [post.decode({"smiles": raw_smiles[i], "score": float(scores[i])})
+                        for i in range(len(boxes))]
             return [post.decode({"tokens": tokens[i].tolist(), "length": int(lengths[i]), "score": float(scores[i])})
                     for i in range(len(boxes))]
 

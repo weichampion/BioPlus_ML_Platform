@@ -8,6 +8,7 @@ import type { GpuAllocation, Lease, Resources as R, SchedulerSnapshot } from "..
 
 type RunningJob = SchedulerSnapshot["running_jobs"][number];
 import { fmtWait, Gauge, PageHeader, PriorityTag, RatioBar, SegmentBar } from "../components/ui";
+import { ClusterPanel } from "../components/ClusterPanel";
 
 const PRIO_SEG = (m: Record<string, number>) => [
   { key: "urgent", label: "加急", color: "#e5484d", value: m.urgent ?? 0 },
@@ -71,6 +72,7 @@ function GpuPanel({ data }: { data: R["gpu"] }) {
   );
 }
 
+
 export default function Resources() {
   const [auto, setAuto] = useState(true);
   const q = useQuery({ queryKey: ["resources"], refetchInterval: auto ? 10_000 : false,
@@ -125,6 +127,15 @@ export default function Resources() {
                 {Object.entries(d.inference.limits).map(([k, limit]) => (
                   <RatioBar key={k} label={k === "interactive" ? "交互请求并发（本实例）" : "批量请求并发（本实例）"} value={d.inference.inflight[k] ?? 0} total={limit} />
                 ))}
+                {d.inference.queue_limits && Object.entries(d.inference.queue_limits).map(([k, qlim]) => (
+                  <RatioBar key={`q-${k}`} label={k === "interactive" ? "交互突发缓冲队列" : "批量突发缓冲队列"} value={d.inference.queued?.[k] ?? 0} total={qlim} />
+                ))}
+                {d.inference.stats && (
+                  <Descriptions size="small" column={2}>
+                    <Descriptions.Item label="合并防击穿">{d.inference.stats.coalesced_hits}</Descriptions.Item>
+                    <Descriptions.Item label="微批最大批">{d.inference.backend?.max_observed_batch ?? 0}</Descriptions.Item>
+                  </Descriptions>
+                )}
                 <Typography.Text type="secondary">训练任务状态</Typography.Text>
                 <Space wrap>{Object.entries(d.training_jobs).map(([s, n]) => <Tag key={s}>{s}: {n}</Tag>)}
                   {Object.keys(d.training_jobs).length === 0 && <Typography.Text type="secondary">暂无</Typography.Text>}</Space>
@@ -133,6 +144,11 @@ export default function Resources() {
           </Card>
         </Col>
       </Row>
+
+      <Card title="K8s 集群资源" style={{ marginTop: 16 }} loading={q.isLoading}
+        extra={d && <Typography.Text type="secondary">数据源：{d.cluster?.sources.join(" / ") || "未启用"}</Typography.Text>}>
+        {d?.cluster && <ClusterPanel data={d.cluster} />}
+      </Card>
 
       <Card title="GPU 节点（DCGM 实际使用 + K8s/HAMi 分配）" style={{ marginTop: 16 }} loading={q.isLoading}
         extra={d && <Typography.Text type="secondary">数据源：{d.gpu.sources.join(" / ") || "无"}</Typography.Text>}>

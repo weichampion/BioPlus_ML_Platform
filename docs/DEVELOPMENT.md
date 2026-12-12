@@ -201,6 +201,7 @@ make dev-api
 | `GATE_NODE_SELECTOR` / `GATE_TOLERATIONS` | `k8s` 模式：JSON，如 `{"gpu-model":"rtx-2080ti"}`（`local-path` RWO 必须同节点） |
 | `PROM_URL` | guardrail 指标源；不设则 guardrail 无数据（不会触发自动回滚）。ocsr-api 也用它读 DCGM 指标（资源视图） |
 | `GPU_K8S_SOURCE` / `GPU_INVENTORY` | ocsr-api 资源视图：`1` = 读 K8s nodes/pods（HAMi 分配，需 `biopulse-gpu-viewer` ClusterRole）；`GPU_INVENTORY` = 静态 JSON 兜底 |
+| `K8S_CLUSTER_SOURCE` | `1` = 管理员资源页读取真实 K8s 总览（节点 CPU/内存、Pod、命名空间、ResourceQuota、metrics-server；需 `biopulse-resource-viewer` ClusterRole，已在 `10-ocsr-api.yaml`） |
 | `GUARDRAIL_INTERVAL_S` / `WARMUP_N` / `CONTROLLER_ID` / `RELEASE_DRY_RUN` | 见 SPEC §9 |
 
 ### 4.4 job-worker / 训练 / 管线
@@ -614,6 +615,7 @@ curl -s $API/v1/usage  -H "Authorization: Bearer $TOKEN" | jq '.leases'
 | :--- | :--- | :--- |
 | GPU 利用率 / 显存 / 温度 / 功耗 | DCGM exporter（Prometheus） | `PROM_URL` |
 | 每个 Pod 的 GPU 分配（含 HAMi gpumem / gpucores、是否独占、设备 UUID） | K8s API | `GPU_K8S_SOURCE=1` + ClusterRole `biopulse-gpu-viewer`（已在 `10-ocsr-api.yaml`） |
+| 节点 CPU/内存/Pod、Pod 状态、命名空间、ResourceQuota、metrics-server 使用量 | K8s API | `K8S_CLUSTER_SOURCE=1` + ClusterRole `biopulse-resource-viewer`（已在 `10-ocsr-api.yaml`） |
 | GPU Lease 持有者与排队 | PG `gpu_leases` / `gpu_lease_waiters` | 默认 |
 | 批处理槽位、按优先级 / 租户的运行与排队、等待时长 | PG `jobs` | 默认 |
 | 在线并发 | 当前 API 实例 | 默认（集群级看 Prometheus `ocsr_inflight_requests`） |

@@ -18,6 +18,7 @@ from sqlalchemy import and_, func, insert, or_, select, update
 
 from ..auth import Principal, require
 from ..deps import get_state, principal
+from ..label_studio import LabelStudioBridge, LabelStudioError
 from ..spool import review_image_key
 from ..state import AppState
 
@@ -165,3 +166,41 @@ def feedback(body: FeedbackBody, p: Principal = Depends(principal), st: AppState
 
 def review_image_uri(st: AppState, image_sha: str) -> str:
     return st.store.uri("bronze", review_image_key(image_sha))
+
+
+class LabelStudioSyncBody(BaseModel):
+    task: str | None = None
+    limit: int = Field(20, ge=1, le=200)
+    project_title: str | None = None
+
+
+@router.post("/v1/review/label-studio/sync")
+def sync_label_studio(body: LabelStudioSyncBody, p: Principal = Depends(principal),
+                      st: AppState = Depends(get_state)):
+    """融合 K8s 集群 Label Studio 服务（C-25）：把待复核队列样本连同预签名图片推送到 Label Studio 项目。"""
+    require(p, "ml-engineer", "admin")
+    bridge = getattr(st, "label_studio", None) or LabelStudioBridge.from_env()
+    if bridge is None:
+        raise ApiError("dependency_unavailable", "Label Studio integration is not configured", retry_after=60)
+    q = (select(review_items)
+         .where(review_items.c.tenant == p.tenant, review_items.c.status == "pending")
+         .order_by(review_items.c.priority_score.desc(), review_items.c.created_at)
+         .limit(body.limit))
+    if body.task:
+        q = q.where(review_items.c.task_name == body.task)
+    with st.engine.connect() as conn:
+        rows = [item_view(dict(r), st, with_image=True) for r in conn.execute(q).mappings()]
+    if not rows:
+        return {"pushed": 0, "project_id": None}
+    task_name = rows[0]["task_name"]
+    spec = st.specs.get(task_name)
+    title = body.project_title or f"BioPulse-{p.tenant}-{task_name}"
+    try:
+        pid = bridge.ensure_project(title, spec.task_type.value, list(spec.output.classes or []))
+        pushed = bridge.push_items(pid, [r for r in rows if r["task_name"] == task_name])
+    except LabelStudioError as exc:
+        raise ApiError("dependency_unavailable", str(exc), retry_after=30) from exc
+    with st.engine.begin() as conn:
+        write_audit(conn, actor=p.sub, tenant=p.tenant, action="review.label_studio_sync",
+                    resource=f"ls-project:{pid}", detail={"pushed": pushed, "task": task_name})
+    return {"project_id": pid, "project_title": title, "pushed": pushed}

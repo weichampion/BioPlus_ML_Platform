@@ -114,6 +114,7 @@ class K8sJobGateRunner(FileGateRunner):
                  artifacts_pvc: str = "release-artifacts", artifact_mount: str = "/artifacts",
                  service_account: str = "release-controller", taskspec_mount: str = "/etc/biopulse/tasks",
                  node_selector: dict | None = None, tolerations: list[dict] | None = None,
+                 scheduler_name: str | None = None, volcano_queue: str | None = None,
                  batch=None, core=None, client=None) -> None:
         self.namespace = namespace
         self.image = image
@@ -123,12 +124,17 @@ class K8sJobGateRunner(FileGateRunner):
         self.taskspec_mount = taskspec_mount
         self.node_selector = node_selector or {}
         self.tolerations = tolerations or []
+        self.scheduler_name = scheduler_name or None
+        self.volcano_queue = volcano_queue or None
         self._submitted: dict[str, str] = {}
         if batch is None:
             from kubernetes import client as k8s_client  # noqa: PLC0415
             from kubernetes import config  # noqa: PLC0415
 
-            config.load_incluster_config()
+            try:
+                config.load_incluster_config()
+            except Exception:  # noqa: BLE001 - L1 宿主机控制器回退 kubeconfig
+                config.load_kube_config()
             batch = k8s_client.BatchV1Api()
             core = core or k8s_client.CoreV1Api()
             client = client or k8s_client
@@ -160,8 +166,11 @@ class K8sJobGateRunner(FileGateRunner):
             volume_mounts=[c.V1VolumeMount(name="artifacts", mount_path=self.artifact_mount),
                            c.V1VolumeMount(name="tmp", mount_path="/tmp")],  # noqa: S108 - 容器内固定路径
         )
+        pod_annotations = ({"scheduling.volcano.sh/queue-name": self.volcano_queue}
+                           if self.volcano_queue else None)
         pod_spec = c.V1PodSpec(
             restart_policy="Never", priority_class_name="batch",
+            scheduler_name=self.scheduler_name,
             service_account_name=self.service_account,
             security_context=c.V1PodSecurityContext(run_as_non_root=True, run_as_user=1000, fs_group=1000),
             node_selector=self.node_selector or None,
@@ -175,16 +184,19 @@ class K8sJobGateRunner(FileGateRunner):
         return c.V1Job(
             metadata=c.V1ObjectMeta(
                 name=self._job_name(rel),
+                annotations=pod_annotations,
                 labels={"app": "gate", "biopulse.ai/tenant": "platform", "biopulse.ai/project": rel["task_name"],
                         "biopulse.ai/run-id": rel["release_id"], "biopulse.ai/workload": "gate",
                         "biopulse.ai/release": rel["release_id"]}),
             spec=c.V1JobSpec(backoff_limit=1, active_deadline_seconds=1800, ttl_seconds_after_finished=86400,
                              template=c.V1PodTemplateSpec(
-                                 metadata=c.V1ObjectMeta(labels={
-                                     "app": "gate", "biopulse.ai/tenant": "platform",
-                                     "biopulse.ai/project": rel["task_name"],
-                                     "biopulse.ai/run-id": rel["release_id"],
-                                     "biopulse.ai/workload": "gate"}),
+                                 metadata=c.V1ObjectMeta(
+                                     annotations=pod_annotations,
+                                     labels={
+                                         "app": "gate", "biopulse.ai/tenant": "platform",
+                                         "biopulse.ai/project": rel["task_name"],
+                                         "biopulse.ai/run-id": rel["release_id"],
+                                         "biopulse.ai/workload": "gate"}),
                                  spec=pod_spec)),
         )
 
@@ -259,7 +271,7 @@ def make_gate_runner(settings=None) -> GateRunner:
         raw_tolerations = os.environ.get("GATE_TOLERATIONS", "")
         if raw_tolerations:
             tolerations = json.loads(raw_tolerations)
-        return K8sJobGateRunner(
+        kwargs: dict = dict(
             namespace=os.environ.get("GATE_NAMESPACE", "bp-online"),
             image=os.environ.get("GATE_IMAGE", "harbor.local/biopulse/platform:0.1.0"),
             artifacts_pvc=os.environ.get("GATE_ARTIFACTS_PVC", "release-artifacts"),
@@ -268,4 +280,9 @@ def make_gate_runner(settings=None) -> GateRunner:
             taskspec_mount=os.environ.get("GATE_TASKSPEC_MOUNT", taskspec_dir),
             node_selector=node_selector, tolerations=tolerations,
         )
+        if os.environ.get("GATE_SCHEDULER_NAME"):
+            kwargs["scheduler_name"] = os.environ["GATE_SCHEDULER_NAME"]
+        if os.environ.get("GATE_VOLCANO_QUEUE"):
+            kwargs["volcano_queue"] = os.environ["GATE_VOLCANO_QUEUE"]
+        return K8sJobGateRunner(**kwargs)
     raise ValueError(f"unknown GATE_RUNNER={kind!r} (expected file|subprocess|k8s)")

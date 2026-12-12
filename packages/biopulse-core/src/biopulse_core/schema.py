@@ -217,6 +217,8 @@ jobs = Table(
 Index("idx_jobs_status_created", jobs.c.status, jobs.c.created_at)
 Index("idx_jobs_status_priority", jobs.c.status, jobs.c.priority)
 Index("idx_jobs_tenant_created", jobs.c.tenant, jobs.c.created_at)
+Index("idx_jobs_tenant_status", jobs.c.tenant, jobs.c.status)
+Index("idx_jobs_running_lease", jobs.c.status, jobs.c.locked_until)
 
 job_pages = Table(
     "job_pages", metadata,

@@ -76,12 +76,57 @@ export interface SchedulerSnapshot { capacity: number; running: number; queued: 
   tenants: { tenant: string; running: number; queued: number; paused: number; limit: number }[];
   running_jobs: { job_id: string; tenant: string; priority: Priority; started_at: string; preempt_requested: boolean;
                   pages_done: number; pages_total: number | null; task_name: string }[] }
+export interface ClusterNode {
+  name: string; ready: boolean; roles: string[]; unschedulable: boolean; internal_ip: string | null;
+  os_image: string; kernel: string; container_runtime: string; age_s: number | null;
+  cpu: { capacity: number; allocatable: number; requested: number; used: number | null };
+  memory_mb: { capacity: number; allocatable: number; requested: number; used: number | null };
+  pods: { capacity: number; allocatable: number; count: number };
+  gpu: { product: string; physical: number; slots: number; allocatable: number; requested: number; memory_mb: number | null };
+  taints: { key: string; value: string; effect: string }[];
+}
+export interface ClusterNamespace {
+  name: string; pods: number; running: number; pending: number; failed: number; succeeded: number;
+  cpu_requested: number; memory_mb_requested: number; gpu_requested: number;
+}
+export interface ClusterQuota { namespace: string; name: string; hard: Record<string, string>; used: Record<string, string> }
+export interface ClusterProblem {
+  namespace: string; pod: string; phase: string; reason: string; restarts: number; node: string | null;
+  message: string; age_s: number | null;
+}
+export interface VolcanoQueue {
+  name: string; state: string; weight: number; reclaimable: boolean;
+  capability: Record<string, string>; allocated: Record<string, string>;
+  running: number; pending: number; inqueue: number;
+}
+export interface ClusterServiceRow {
+  namespace: string; name: string; role: string; type: string;
+  cluster_ip: string | null; ports: number[]; node_ports: number[];
+}
+export interface Cluster {
+  sources: string[]; errors: { source: string; error: string }[];
+  nodes: ClusterNode[]; namespaces: ClusterNamespace[]; quotas: ClusterQuota[];
+  volcano?: { queues: VolcanoQueue[]; podgroups: { total: number; by_phase: Record<string, number> } };
+  services?: ClusterServiceRow[];
+  pods: { total: number; running: number; pending: number; failed: number; succeeded: number; restarts: number; problems: ClusterProblem[] };
+  totals: { nodes: number; ready: number; cpu_cores: number; cpu_requested: number; cpu_used: number | null;
+            memory_mb: number; memory_requested: number; memory_used: number | null;
+            pods: number; pods_running: number; pods_pending: number; pods_failed: number; pods_problem: number;
+            restarts: number; gpu_physical: number; gpu_slots: number; gpu_requested: number };
+}
 export interface Resources {
   as_of: string;
   gpu: { devices: GpuDevice[]; nodes: GpuNode[]; allocations: GpuAllocation[]; sources: string[]; errors: { source: string; error: string }[] };
-  leases: Lease[]; scheduler: SchedulerSnapshot;
+  cluster: Cluster;
+  leases: Lease[]; scheduler: SchedulerSnapshot & { aging_s?: number; aged_boosted?: number };
   jobs_24h: { finished: number; by_status: Record<string, number>; wait_p50_s: number | null; wait_p95_s: number | null };
-  training_jobs: Record<string, number>; inference: { inflight: Record<string, number>; limits: Record<string, number> };
+  training_jobs: Record<string, number>;
+  inference: {
+    inflight: Record<string, number>; limits: Record<string, number>;
+    queued?: Record<string, number>; queue_limits?: Record<string, number>;
+    stats?: { admitted: number; queued_waits: number; shed_429: number; coalesced_hits: number };
+    backend?: { batches?: number; items?: number; max_observed_batch?: number; providers?: Record<string, string> };
+  };
   preemptions: { pending: number };
 }
 

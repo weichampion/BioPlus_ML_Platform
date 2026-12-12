@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 from pathlib import Path
 
 from sqlalchemy import create_engine, event
@@ -32,10 +33,22 @@ def make_engine(dsn: str, *, create_schema: bool = False) -> Engine:
         def _sqlite_pragmas(dbapi_conn, _):  # pragma: no cover - 简单配置
             cur = dbapi_conn.cursor()
             cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA synchronous=NORMAL")
+            cur.execute("PRAGMA busy_timeout=30000")
             cur.execute("PRAGMA foreign_keys=OFF")
             cur.close()
     else:
-        engine = create_engine(url, pool_pre_ping=True, pool_size=10, max_overflow=10)
+        pool_size = int(os.environ.get("PG_POOL_SIZE", "24"))
+        max_overflow = int(os.environ.get("PG_MAX_OVERFLOW", "48"))
+        pool_timeout = int(os.environ.get("PG_POOL_TIMEOUT", "30"))
+        engine = create_engine(
+            url,
+            pool_pre_ping=True,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+            pool_timeout=pool_timeout,
+            pool_recycle=1800,
+        )
     if create_schema:
         metadata.create_all(engine)
     return engine

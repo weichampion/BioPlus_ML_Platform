@@ -1,0 +1,123 @@
+# 真实双节点 K8s 集群（llmsever 192.168.1.17 RTX 3090 + llm1 192.168.1.13 RTX 2080 Ti）融合配置
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - volcano-queues.yaml
+  - hostpath-pvs.yaml
+  - decimer-ocsr.yaml
+images:
+  - name: harbor.local/biopulse/platform
+    newName: 192.168.1.17:30500/biopulse/platform
+    newTag: 64e9eb6
+  - name: harbor.local/biopulse/triton
+    newName: 192.168.1.17:30500/biopulse/triton
+    newTag: 64e9eb6
+  - name: harbor.local/biopulse/triton-seed
+    newName: 192.168.1.17:30500/biopulse/triton-seed
+    newTag: 64e9eb6
+  - name: harbor.local/biopulse/web
+    newName: 192.168.1.17:30500/biopulse/web
+    newTag: 64e9eb6
+patches:
+  # K8s 1.17+ 禁止用户创建 system-* 前缀的自定义 PriorityClass（内置已含 system-cluster-critical / system-node-critical）
+  - patch: |-
+      $patch: delete
+      apiVersion: scheduling.k8s.io/v1
+      kind: PriorityClass
+      metadata:
+        name: system-critical
+  # 统一将各命名空间 ConfigMap 指向当前 K8s 集群已运行的共享基础设施（imp/redis, ptp/minio, ptp/label-studio, imp/litellm）
+  - target: {kind: ConfigMap, name: biopulse-config}
+    patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: biopulse-config
+      data:
+        REDIS_URL: redis://redis.imp.svc.cluster.local:6379/6
+        EVENT_BUS: redis
+        OBJECT_STORE: s3
+        MINIO_ENDPOINT: http://minio.ptp.svc.cluster.local:9000
+        S3_PUBLIC_ENDPOINT: http://192.168.1.17:30900
+        S3_BUCKET_PREFIX: bp-
+        S3_AUTO_CREATE_BUCKETS: "1"
+        AUTH_MODE: dev
+        RELEASE_CONTROLLER_URL: http://release-controller.bp-online.svc.cluster.local:8090
+        OCSR_DECIMER_URL: http://decimer-ocsr.bp-online.svc.cluster.local:19000
+        LABEL_STUDIO_URL: http://label-studio.ptp.svc.cluster.local:8080
+        LITELLM_URL: http://litellm.imp.svc.cluster.local:4000
+        AIRFLOW_URL: http://192.168.1.17:18083
+        TASKSPEC_DIR: /etc/biopulse/tasks
+  # ocsr-api：开启高并发微批 + 有界优先级排队 + K8s/HAMi/Volcano 实时资源视图
+  - target: {kind: Deployment, name: ocsr-api, namespace: bp-online}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: ocsr-api
+        namespace: bp-online
+      spec:
+        template:
+          spec:
+            containers:
+              - name: api
+                env:
+                  - {name: MOCK_INFERENCE, value: "0"}
+                  - {name: INFERENCE_BACKEND, value: "onnx-local"}
+                  - {name: MODEL_REPOSITORY, value: "/models"}
+                  - {name: ORT_DYNAMIC_BATCH, value: "1"}
+                  - {name: ORT_BATCH_WINDOW_MS, value: "2.5"}
+                  - {name: MAX_INFLIGHT_INTERACTIVE, value: "128"}
+                  - {name: MAX_QUEUE_INTERACTIVE, value: "256"}
+                  - {name: MAX_INFLIGHT_BATCH, value: "32"}
+                  - {name: MAX_QUEUE_BATCH, value: "128"}
+                  - {name: JOB_MAX_RUNNING, value: "16"}
+                  - {name: JOB_AGING_SECONDS, value: "300"}
+                  - {name: K8S_CLUSTER_SOURCE, value: "1"}
+                  - {name: GPU_K8S_SOURCE, value: "1"}
+                  - {name: PROM_URL, value: "http://192.168.1.13:9090"}
+                volumeMounts:
+                  - {name: model-registry, mountPath: /models, readOnly: true}
+            volumes:
+              - name: model-registry
+                persistentVolumeClaim:
+                  claimName: model-registry
+  # job-worker：开启单副本多任务并发池 + Lua 原子令牌 + 防饥饿老化
+  - target: {kind: Deployment, name: job-worker, namespace: bp-online}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: job-worker
+        namespace: bp-online
+      spec:
+        template:
+          spec:
+            containers:
+              - name: worker
+                env:
+                  - {name: JOB_MAX_RUNNING, value: "16"}
+                  - {name: WORKER_CONCURRENCY, value: "6"}
+                  - {name: GPU_QUEUE_TOKENS, value: "24"}
+                  - {name: JOB_AGING_SECONDS, value: "300"}
+  # release-controller：融合 Volcano 门禁调度队列与推理节点 llm1（rtx-2080ti）
+  - target: {kind: Deployment, name: release-controller, namespace: bp-online}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: release-controller
+        namespace: bp-online
+      spec:
+        template:
+          spec:
+            containers:
+              - name: controller
+                env:
+                  - {name: MODEL_SERVER, value: "onnx-local"}
+                  - {name: ARTIFACT_SIGNER, value: "hmac"}
+                  - {name: GATE_IMAGE, value: "192.168.1.17:30500/biopulse/platform:64e9eb6"}
+                  - {name: GATE_SCHEDULER_NAME, value: "volcano"}
+                  - {name: GATE_VOLCANO_QUEUE, value: "bp-batch"}
+                  - {name: PROM_URL, value: "http://192.168.1.13:9090"}

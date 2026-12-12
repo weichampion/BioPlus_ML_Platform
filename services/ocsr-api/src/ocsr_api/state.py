@@ -11,7 +11,7 @@ from biopulse_core.events import TOPIC_SCHEDULING, AsyncPublisher, EventBus, mak
 from biopulse_core.lease import GpuLeaseManager
 from biopulse_core.preemption import PreemptionService
 from biopulse_core.redisx import make_redis
-from biopulse_core.resources import sources_from_env
+from biopulse_core.resources import cluster_sources_from_env, sources_from_env
 from biopulse_core.scheduling import JobScheduler, SchedulerConfig
 from biopulse_core.storage import ObjectStore, make_object_store
 from biopulse_tasks import get_plugin
@@ -20,7 +20,7 @@ from sqlalchemy.engine import Engine
 
 from .airflow import make_airflow_client
 from .auth import Authenticator
-from .backend import MockBackend, OnnxLocalBackend, TritonGrpcBackend
+from .backend import DecimerHttpBackend, HybridBackend, MockBackend, OnnxLocalBackend, TritonGrpcBackend
 from .cache import ResultCache
 from .idempotency import IdempotencyStore
 from .orchestrator import Orchestrator
@@ -53,6 +53,7 @@ class AppState:
     scheduler: JobScheduler | None = None     # 异步任务排队（C-20）
     preemptions: PreemptionService | None = None   # 加急 / 抢占审批（C-21）
     gpu_sources: list = field(default_factory=list)   # 管理端 GPU 可见性数据源
+    cluster_sources: list = field(default_factory=list)  # 管理端 K8s 集群资源总览数据源
 
     def close(self) -> None:
         self.routes.stop()
@@ -71,12 +72,21 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
         get_plugin(spec.task_type)
     if backend is None:
         kind = os.environ.get("INFERENCE_BACKEND", "mock" if settings.mock_inference else "triton")
-        if kind == "onnx-local":
-            backend = OnnxLocalBackend(os.environ.get("MODEL_REPOSITORY", "./.data/model_repository"))
+        decimer_url = os.environ.get("OCSR_DECIMER_URL", "").strip()
+        ocsr_be = (DecimerHttpBackend(decimer_url, max_concurrency=env_int("OCSR_DECIMER_CONCURRENCY", 8))
+                   if decimer_url else None)
+        if kind in ("onnx-local", "hybrid"):
+            onnx_be = OnnxLocalBackend(os.environ.get("MODEL_REPOSITORY", "./.data/model_repository"))
+            backend = HybridBackend(onnx_be, ocsr_be) if ocsr_be is not None else onnx_be
+        elif kind == "decimer":
+            if ocsr_be is None:
+                raise RuntimeError("OCSR_DECIMER_URL is required when INFERENCE_BACKEND=decimer")
+            backend = ocsr_be
         elif kind == "mock":
             backend = MockBackend(float(os.environ.get("MOCK_LATENCY_MS", "0")))
         else:
-            backend = TritonGrpcBackend(settings.triton_url)
+            triton_be = TritonGrpcBackend(settings.triton_url)
+            backend = HybridBackend(triton_be, ocsr_be) if ocsr_be is not None else triton_be
     routes = RouteCache(redis_client)
     if start_background:
         routes.start()
@@ -88,7 +98,7 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
     orch = Orchestrator(specs=specs, backend=backend, routes=routes, cache=cache, publisher=publisher, spool=spool,
                         mock=settings.mock_inference, limits=limits)
     leases = GpuLeaseManager(engine)
-    scheduler = JobScheduler(engine, SchedulerConfig(capacity=int(os.environ.get("JOB_MAX_RUNNING", "8"))))
+    scheduler = JobScheduler(engine, SchedulerConfig.from_env())
     preemptions = PreemptionService(engine, scheduler, leases,
                                     publish=lambda key, payload: publisher.publish_nowait(TOPIC_SCHEDULING, key,
                                                                                           payload))
@@ -97,4 +107,5 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
                     idem=IdempotencyStore(redis_client), cache=cache, routes=routes, orchestrator=orch, spool=spool,
                     leases=leases, controller_client=controller_client,
                     airflow=make_airflow_client() if airflow is _UNSET else airflow,
-                    scheduler=scheduler, preemptions=preemptions, gpu_sources=sources_from_env())
+                    scheduler=scheduler, preemptions=preemptions, gpu_sources=sources_from_env(),
+                    cluster_sources=cluster_sources_from_env())

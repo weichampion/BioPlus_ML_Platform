@@ -918,6 +918,57 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/review/label-studio/sync:
+    post:
+      tags:
+      - review
+      summary: Sync Label Studio
+      description: 融合 K8s 集群 Label Studio 服务（C-25）：把待复核队列样本连同预签名图片推送到 Label Studio
+        项目。
+      operationId: sync_label_studio_v1_review_label_studio_sync_post
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LabelStudioSyncBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/models:
     get:
       tags:
@@ -2784,6 +2835,26 @@ components:
           title: Detail
       type: object
       title: HTTPValidationError
+    LabelStudioSyncBody:
+      properties:
+        task:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task
+        limit:
+          type: integer
+          maximum: 200.0
+          minimum: 1.0
+          title: Limit
+          default: 20
+        project_title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Project Title
+      type: object
+      title: LabelStudioSyncBody
     PreemptionBody:
       properties:
         target_kind:
