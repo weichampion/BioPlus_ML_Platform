@@ -6,6 +6,10 @@ data_gate → train（GPU Lease）→ evaluate → export → [auto_release] req
 - 每个阶段是一个 KubernetesPodOperator，执行 `python -m biopulse_ml.cli <cmd>`（见 ml/src/biopulse_ml/cli.py）；
 - 训练容器内由 TrainingRunner 获取 GPU Lease（FR-TEN-09），被抢占时 checkpoint 后以退出码 3 结束，
   Airflow 重试即从 checkpoint 续训（FR-TEN-06 / FR-TRAIN-01）；
+- BIOPULSE_GPU_POOL=arbiter / arbiter-n13 / arbiter-n17 时，GPU 阶段改为向 gpu-arbiter（13+17 两台的显存仲裁器）提交
+  managed 作业（arbiter = 由仲裁器挑节点，-n13 / -n17 = 固定节点；DAG conf gpu_node 可覆盖）：
+  按 MB 申请显存、按优先级排队；被在线推理 / 加急作业抢占时在 task 内部自动 checkpoint→重排→续训
+  （见 biopulse_pipelines.gpu_arbiter 与 docs/architecture/gpu-arbiter.md）；默认 3090 整卡路径不变；
 - 训练只写运行目录与 mlflow 桶（FR-TRAIN-03）；export 上传到 `mlflow/runs/...`，作为发布的 source_uri；
 - 最后一步 `POST /v1/releases`，以 dag_run_id 为 training_run_id 幂等键（FR-REL-12 / AC-REL-06）；
 - DAG 成功 / 失败回调写回 training_jobs.status（API 的 GET /v1/training-jobs 同时会读时同步）。
@@ -21,11 +25,15 @@ from airflow.operators.bash import BashOperator
 from airflow.operators.python import PythonOperator, ShortCircuitOperator
 from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
 from biopulse_pipelines import airflow_tasks as T
+from biopulse_pipelines import gpu_arbiter as GA
 from kubernetes.client import models as k8s
 
 REGISTRY = os.environ.get("BIOPULSE_REGISTRY", "harbor.local/biopulse")
 TAG = os.environ.get("BIOPULSE_IMAGE_TAG", "0.1.0")
 EXECUTOR = os.environ.get("BIOPULSE_TRAIN_EXECUTOR", "kubernetes")   # kubernetes | local
+GPU_POOL = os.environ.get("BIOPULSE_GPU_POOL", "3090")   # 3090（整卡 KPO）| arbiter | arbiter-n13 | arbiter-n17（显存租约）
+ARBITER_NODE = {"arbiter-n13": "13", "arbiter-n17": "17"}.get(GPU_POOL)   # None = 仲裁器挑
+ARBITER_GPUMEM_MB = int(os.environ.get("BIOPULSE_ARBITER_GPUMEM_MB", "8000"))
 TRAINER = f"{REGISTRY}/trainer:{TAG}"          # deploy/docker/Dockerfile.python --build-arg SERVICE=... + torch
 RUN = "{{ run_id }}"
 CLI = ["python", "-m", "biopulse_ml.cli"]
@@ -84,6 +92,31 @@ GPU_TRAIN = dict(
 )
 
 
+def arbiter_stage(stage: str, args: list, workload: str, **ctx):
+    """GPU 阶段 → gpu-arbiter managed 作业；返回值即 XCom（与 KPO 的 /airflow/xcom/return.json 同内容）"""
+    from kubernetes.client import ApiClient  # noqa: PLC0415
+    ser = ApiClient().sanitize_for_serialization
+    conf = ctx["dag_run"].conf
+    tpl = GA.pod_template(
+        image=TRAINER, command=CLI, args=[str(a) for a in args],
+        labels={**{k: ctx["task"].render_template(v, ctx) for k, v in LABELS.items()}, "biopulse.ai/workload": workload},
+        env={"ARTIFACT_ROOT": "/artifacts/runs", "EXPORT_UPLOAD": "1", "BIOPULSE_TENANT": conf.get("tenant", "team-ocsr")},
+        env_from=ser(COMMON["env_from"]), volumes=ser(COMMON["volumes"]), volume_mounts=ser(COMMON["volume_mounts"]),
+        service_account=COMMON["service_account_name"], annotations={"biopulse.ai/checkpoint": "true"},
+        requests={"cpu": "4", "memory": "16Gi"}, limits={"cpu": "8", "memory": "24Gi"})
+    return GA.run_stage(stage=stage, run_id=ctx["run_id"], template=tpl,
+                        gpumem_mb=int(conf.get("gpumem_mb", ARBITER_GPUMEM_MB)),
+                        priority=conf.get("priority", "training-full"), tenant=conf.get("tenant", "team-ocsr"),
+                        namespace=conf.get("namespace", "bp-training-ocsr"), grace_sec=90,
+                        allow_preempt=bool(conf.get("urgent_approved", False)),   # 加急审批通过（C-21）
+                        preemptible=conf.get("priority", "training-full") != "batch",
+                        node=conf.get("gpu_node", ARBITER_NODE),
+                        # 仲裁器任务类型：决定能去哪些 GPU（如 training-bf16 只去 Ampere 及以上），conf 可覆盖
+                        task_type=(conf.get("gpu_task_type", "training") if stage == "train"
+                                   else conf.get("gpu_eval_task_type", "eval")),
+                        timeout_s=12 * 3600)                                       # FR-TEN-08
+
+
 def _on_success(context):
     T.update_training_job(context["dag_run"].conf.get("training_job_id"), "succeeded")
 
@@ -129,11 +162,17 @@ with DAG(
                                 env={**os.environ,
                                      "ARTIFACT_ROOT": os.environ.get("ARTIFACT_ROOT", "/opt/airflow/runs")},
                                 retries=2, retry_delay=timedelta(minutes=1))
+        if gpu and GPU_POOL.startswith("arbiter"):
+            return PythonOperator(task_id=task_id, python_callable=arbiter_stage,
+                                  op_kwargs={"stage": task_id, "args": args, "workload": workload},
+                                  retries=COMMON["retries"], retry_delay=COMMON["retry_delay"],
+                                  retry_exponential_backoff=True, max_retry_delay=COMMON["max_retry_delay"])
         return KubernetesPodOperator(task_id=task_id, name=task_id.replace("_", "-"), cmds=CLI, arguments=args,
                                      labels={**LABELS, "biopulse.ai/workload": workload}, **COMMON,
                                      **(GPU_TRAIN if gpu else CPU))
 
-    gpu_flag = ["--gpu", "none"] if EXECUTOR == "local" else ["--gpu", "3090"]
+    gpu_flag = (["--gpu", "none"] if EXECUTOR == "local" else
+                ["--gpu", "arbiter"] if GPU_POOL.startswith("arbiter") else ["--gpu", "3090"])
     data_gate = stage("data_gate", ["data-gate", *ARGS], "data-gate", gpu=False)
     train = stage("train", ["train", *ARGS, "--run-id", RUN, "--config", "{{ dag_run.conf['config_uri'] }}",
                             "--training-job-id", "{{ dag_run.conf.get('training_job_id', '') }}",

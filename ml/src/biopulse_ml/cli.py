@@ -40,6 +40,7 @@ from .eval.bootstrap import paired_bootstrap, release_decision
 from .recipes import RunContext, get_recipe
 from .tracking import make_tracker
 from .train.repro import build_manifest, mlflow_run_name, write_manifest
+from .train.arbiter_lease import ArbiterLeases
 from .train.runner import EXIT_PREEMPTED, NoLease, TrainingRunner
 
 PRIORITY = {"training-full": 5000, "training-hpo": 4000, "batch": 2000}
@@ -117,7 +118,9 @@ def cmd_train(args, env: Env) -> int:
                         **cfg.get("hyperparams", {})})
     tracker.set_tags({"training_run_id": args.run_id, "task": spec.name})
     lease_db = GpuLeaseManager(env.db)
-    leases = NoLease() if args.gpu == "none" else lease_db
+    # --gpu none：CPU；--gpu arbiter[:<node>]：向 gpu-arbiter 申请显存（13 号机按 MB 租约）；其它：PG 整卡 Lease
+    leases = (NoLease() if args.gpu == "none" else ArbiterLeases() if args.gpu.startswith("arbiter")
+              else lease_db)
     approvals = PreemptionService(env.db, JobScheduler(env.db), lease_db)   # 审批状态查询（C-21）
     target = args.training_job_id or args.run_id
     runner = TrainingRunner(job_id=args.run_id, tenant=args.tenant, leases=leases, ckpt_dir=run_dir / "checkpoints",
@@ -237,7 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--config", required=True)
             p.add_argument("--training-job-id", default=None)
             p.add_argument("--tenant", default=os.environ.get("BIOPULSE_TENANT", "default"))
-            p.add_argument("--gpu", default=os.environ.get("TRAIN_GPU", "3090"), help="GPU Lease 的卡 ID；none = CPU")
+            p.add_argument("--gpu", default=os.environ.get("TRAIN_GPU", "3090"), help="GPU Lease 的卡 ID；none = CPU；arbiter = gpu-arbiter（13 号机显存租约）")
             p.add_argument("--priority", default="training-full")
             p.add_argument("--lease-wait-s", type=float, default=3600)
             p.add_argument("--no-signals", dest="signals", action="store_false")
