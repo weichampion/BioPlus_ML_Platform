@@ -8,6 +8,7 @@ import type { GpuAllocation, Lease, Resources as R, SchedulerSnapshot } from "..
 
 type RunningJob = SchedulerSnapshot["running_jobs"][number];
 import { fmtWait, Gauge, PageHeader, PriorityTag, RatioBar, SegmentBar } from "../components/ui";
+import { ClusterPanel } from "../components/ClusterPanel";
 
 const PRIO_SEG = (m: Record<string, number>) => [
   { key: "urgent", label: "加急", color: "#e5484d", value: m.urgent ?? 0 },
@@ -71,6 +72,7 @@ function GpuPanel({ data }: { data: R["gpu"] }) {
   );
 }
 
+
 export default function Resources() {
   const [auto, setAuto] = useState(true);
   const q = useQuery({ queryKey: ["resources"], refetchInterval: auto ? 10_000 : false,
@@ -133,6 +135,11 @@ export default function Resources() {
           </Card>
         </Col>
       </Row>
+
+      <Card title="K8s 集群资源" style={{ marginTop: 16 }} loading={q.isLoading}
+        extra={d && <Typography.Text type="secondary">数据源：{d.cluster?.sources.join(" / ") || "未启用"}</Typography.Text>}>
+        {d?.cluster && <ClusterPanel data={d.cluster} />}
+      </Card>
 
       <Card title="GPU 节点（DCGM 实际使用 + K8s/HAMi 分配）" style={{ marginTop: 16 }} loading={q.isLoading}
         extra={d && <Typography.Text type="secondary">数据源：{d.gpu.sources.join(" / ") || "无"}</Typography.Text>}>

@@ -10,9 +10,11 @@ HAMi 在 Pod 上写分配注解（如 `hami.io/vgpu-devices-allocated`），能�
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import os
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import Protocol
 
@@ -110,12 +112,14 @@ class PrometheusGpuSource:
 
 # ----------------------------------------------------------------------------- Kubernetes / HAMi
 def _qty(v) -> float:
+    """Kubernetes quantity → float（CPU 为 cores，内存为 MiB）。"""
     if v is None:
         return 0.0
     s = str(v)
-    for suffix, mul in (("Ki", 1 / 1024), ("Mi", 1), ("Gi", 1024)):
+    for suffix, mul in (("Ki", 1 / 1024), ("Mi", 1), ("Gi", 1024), ("Ti", 1024 * 1024),
+                        ("n", 1e-9), ("u", 1e-6), ("m", 0.001)):
         if s.endswith(suffix):
-            return float(s[:-2]) * mul
+            return float(s[:-len(suffix)]) * mul
     try:
         return float(s)
     except ValueError:
@@ -217,6 +221,306 @@ def collect(sources: list[GpuSource]) -> dict:
         except Exception as exc:  # noqa: BLE001 - 数据源故障降级展示
             log.warning("gpu source %s failed", s.name, exc_info=True)
             out["errors"].append({"source": s.name, "error": f"{exc.__class__.__name__}: {str(exc)[:200]}"})
+    return out
+
+
+# ----------------------------------------------------------------------------- Kubernetes 集群总览
+def _age_s(ts, now: dt.datetime | None = None) -> int | None:
+    if ts is None:
+        return None
+    if isinstance(ts, str):
+        try:
+            ts = dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=dt.UTC)
+    now = now or dt.datetime.now(dt.UTC)
+    return max(0, int((now - ts).total_seconds()))
+
+
+def _hami_node_gpus(annotations: dict) -> tuple[int, int, str, float | None]:
+    """HAMi 节点注册注解 → (物理卡数, 可切片总数, 型号, 单卡显存 MiB)。"""
+    raw = (annotations or {}).get("hami.io/node-nvidia-register")
+    if not raw:
+        return 0, 0, "", None
+    try:
+        entries = json.loads(raw)
+    except (TypeError, ValueError):
+        return 0, 0, "", None
+    if not isinstance(entries, list):
+        return 0, 0, "", None
+    slots = sum(int(e.get("count", 0) or 0) for e in entries)
+    model = str(entries[0].get("type", "")) if entries else ""
+    mem = entries[0].get("devmem") if entries else None
+    return len(entries), slots, model, float(mem) if mem is not None else None
+
+
+def _pod_requests(pod) -> tuple[float, float, float]:
+    """(CPU cores, 内存 MiB, nvidia.com/gpu) 的 requests（缺省回退 limits）。"""
+    cpu = mem = gpu = 0.0
+    for c in getattr(getattr(pod, "spec", None), "containers", None) or []:
+        res = getattr(c, "resources", None)
+        if res is None:
+            continue
+        requests = getattr(res, "requests", None) or {}
+        limits = getattr(res, "limits", None) or {}
+        for key, kind in (("cpu", "cpu"), ("memory", "mem")):
+            v = requests.get(key, limits.get(key))
+            if kind == "cpu":
+                cpu += _qty(v)
+            else:
+                mem += _qty(v)
+        gpu += _qty(requests.get("nvidia.com/gpu", limits.get("nvidia.com/gpu")))
+    return cpu, mem, gpu
+
+
+def _pod_phase(pod) -> str:
+    return str(getattr(getattr(pod, "status", None), "phase", "Unknown") or "Unknown")
+
+
+def _pod_problem(pod) -> dict | None:
+    phase = _pod_phase(pod)
+    status = getattr(pod, "status", None)
+    waiting = []
+    restarts = 0
+    for cs in getattr(status, "container_statuses", None) or []:
+        restarts += int(getattr(cs, "restart_count", 0) or 0)
+        st = getattr(cs, "state", None)
+        w = getattr(st, "waiting", None) if st else None
+        if w is not None and getattr(w, "reason", None):
+            waiting.append(str(w.reason))
+    reason = waiting[0] if waiting else (str(getattr(status, "reason", "") or "") or phase)
+    is_problem = phase not in ("Running", "Succeeded") or any(
+        r in waiting for r in ("CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull",
+                               "CreateContainerConfigError", "RunContainerError"))
+    if not is_problem:
+        return None
+    meta = getattr(pod, "metadata", None)
+    return {"namespace": getattr(meta, "namespace", "") or "", "pod": getattr(meta, "name", "") or "",
+            "phase": phase, "reason": reason, "restarts": restarts,
+            "node": getattr(getattr(pod, "spec", None), "node_name", None),
+            "message": str(getattr(status, "message", "") or "")[:240],
+            "age_s": _age_s(getattr(meta, "creation_timestamp", None))}
+
+
+class KubernetesClusterSource:
+    """K8s 集群总览：节点 CPU/内存/Pod/GPU、Pod 状态、命名空间、ResourceQuota、metrics-server 使用量。
+
+    `K8S_CLUSTER_SOURCE=1` 启用。API 在集群内用 ServiceAccount，在宿主机用 kubeconfig。
+    """
+
+    name = "kubernetes"
+
+    def __init__(self, core_api=None, custom_api=None, now: dt.datetime | None = None) -> None:
+        self._core = core_api
+        self._custom = custom_api
+        self._now = now
+        self._errors: list[dict] = []
+
+    def _clients(self):
+        if self._core is None:  # pragma: no cover - 需要真实集群
+            from kubernetes import client, config  # noqa: PLC0415
+
+            try:
+                config.load_incluster_config()
+            except Exception:  # noqa: BLE001 - 宿主机 fallback 到 kubeconfig
+                config.load_kube_config()
+            self._core = client.CoreV1Api()
+            self._custom = client.CustomObjectsApi()
+        return self._core, self._custom
+
+    def _metrics(self) -> dict:
+        core, custom = self._clients()
+        if custom is None:
+            return {}
+        try:
+            data = custom.list_cluster_custom_object("metrics.k8s.io", "v1beta1", "nodes")
+            return {item["metadata"]["name"]: {"cpu": _qty(item["usage"].get("cpu")),
+                                               "memory_mb": _qty(item["usage"].get("memory"))}
+                    for item in data.get("items", [])}
+        except Exception as exc:  # noqa: BLE001 - metrics-server 不可用不影响主视图
+            self._errors.append({"source": "metrics-server", "error": f"{exc.__class__.__name__}: {str(exc)[:160]}"})
+            return {}
+
+    def collect(self) -> dict:
+        self._errors = []
+        core, _ = self._clients()
+        nodes = list(core.list_node().items)
+        try:
+            pods = list(core.list_pod_for_all_namespaces().items)
+        except Exception as exc:  # noqa: BLE001
+            pods = []
+            self._errors.append({"source": "pods", "error": f"{exc.__class__.__name__}: {str(exc)[:160]}"})
+        try:
+            namespaces = [n.metadata.name for n in core.list_namespace().items]
+        except Exception as exc:  # noqa: BLE001
+            namespaces = sorted({getattr(p.metadata, "namespace", "") for p in pods if p.metadata.namespace})
+            self._errors.append({"source": "namespaces", "error": f"{exc.__class__.__name__}: {str(exc)[:160]}"})
+        try:
+            quotas = list(core.list_resource_quota_for_all_namespaces().items)
+        except Exception as exc:  # noqa: BLE001
+            quotas = []
+            self._errors.append({"source": "quotas", "error": f"{exc.__class__.__name__}: {str(exc)[:160]}"})
+        metrics = self._metrics()
+
+        by_node: dict[str, list] = defaultdict(list)
+        phase_counts: dict[str, int] = defaultdict(int)
+        pod_restarts = 0
+        problems: list[dict] = []
+        ns_stats: dict[str, dict] = {ns: {"name": ns, "pods": 0, "running": 0, "pending": 0, "failed": 0,
+                                          "succeeded": 0, "cpu_requested": 0.0, "memory_mb_requested": 0.0,
+                                          "gpu_requested": 0.0} for ns in namespaces}
+        for pod in pods:
+            phase = _pod_phase(pod)
+            phase_counts[phase] += 1
+            ns = getattr(pod.metadata, "namespace", "") or ""
+            st = ns_stats.setdefault(ns, {"name": ns, "pods": 0, "running": 0, "pending": 0, "failed": 0,
+                                          "succeeded": 0, "cpu_requested": 0.0, "memory_mb_requested": 0.0,
+                                          "gpu_requested": 0.0})
+            st["pods"] += 1
+            if phase == "Running":
+                st["running"] += 1
+            elif phase == "Pending":
+                st["pending"] += 1
+            elif phase == "Failed":
+                st["failed"] += 1
+            elif phase == "Succeeded":
+                st["succeeded"] += 1
+            if phase not in ("Succeeded", "Failed"):
+                cpu, mem, gpu = _pod_requests(pod)
+                st["cpu_requested"] += cpu
+                st["memory_mb_requested"] += mem
+                st["gpu_requested"] += gpu
+                node = getattr(getattr(pod, "spec", None), "node_name", None)
+                if node:
+                    by_node[node].append((pod, cpu, mem, gpu))
+            for cs in getattr(getattr(pod, "status", None), "container_statuses", None) or []:
+                pod_restarts += int(getattr(cs, "restart_count", 0) or 0)
+            prob = _pod_problem(pod)
+            if prob:
+                problems.append(prob)
+
+        node_rows = []
+        for n in nodes:
+            name = n.metadata.name
+            labels = n.metadata.labels or {}
+            alloc = n.status.allocatable or {}
+            cap = n.status.capacity or {}
+            roles = sorted(k.split("/", 1)[1] for k in labels if k.startswith("node-role.kubernetes.io/"))
+            ready = next((c.status == "True" for c in (n.status.conditions or []) if c.type == "Ready"), False)
+            addresses = {a.type: a.address for a in (n.status.addresses or [])}
+            scheduled = by_node.get(name, [])
+            cpu_req = sum(x[1] for x in scheduled)
+            mem_req = sum(x[2] for x in scheduled)
+            gpu_req = sum(x[3] for x in scheduled)
+            physical, slots, hami_model, hami_mem = _hami_node_gpus(n.metadata.annotations or {})
+            gpu_alloc = _qty(alloc.get("nvidia.com/gpu"))
+            node_rows.append({
+                "name": name, "ready": ready, "roles": roles,
+                "unschedulable": bool(getattr(n.spec, "unschedulable", False)),
+                "internal_ip": addresses.get("InternalIP"),
+                "os_image": getattr(n.status.node_info, "os_image", ""),
+                "kernel": getattr(n.status.node_info, "kernel_version", ""),
+                "container_runtime": getattr(n.status.node_info, "container_runtime_version", ""),
+                "age_s": _age_s(n.metadata.creation_timestamp, self._now),
+                "cpu": {"capacity": _qty(cap.get("cpu")), "allocatable": _qty(alloc.get("cpu")),
+                        "requested": round(cpu_req, 3),
+                        "used": metrics.get(name, {}).get("cpu")},
+                "memory_mb": {"capacity": _qty(cap.get("memory")), "allocatable": _qty(alloc.get("memory")),
+                              "requested": round(mem_req, 1),
+                              "used": metrics.get(name, {}).get("memory_mb")},
+                "pods": {"capacity": int(_qty(cap.get("pods"))), "allocatable": int(_qty(alloc.get("pods"))),
+                         "count": len(scheduled)},
+                "gpu": {"product": labels.get("gpu.product") or labels.get("nvidia.com/gpu.product") or hami_model,
+                        "physical": physical or (1 if gpu_alloc > 0 else 0),
+                        "slots": slots or int(gpu_alloc), "allocatable": gpu_alloc,
+                        "requested": round(gpu_req, 3), "memory_mb": hami_mem},
+                "taints": [{"key": t.key, "value": t.value, "effect": t.effect} for t in (n.spec.taints or [])],
+            })
+
+        ns_rows = sorted(ns_stats.values(), key=lambda x: (-x["pods"], x["name"]))
+        for r in ns_rows:
+            for k in ("cpu_requested", "memory_mb_requested", "gpu_requested"):
+                r[k] = round(r[k], 3)
+        quota_rows = [{"namespace": q.metadata.namespace, "name": q.metadata.name,
+                       "hard": getattr(q.status, "hard", None) or {}, "used": getattr(q.status, "used", None) or {}}
+                      for q in quotas]
+        problems.sort(key=lambda p: (p["phase"] not in ("Failed", "Unknown"), -p["restarts"]))
+        ready_nodes = sum(1 for n in node_rows if n["ready"])
+        total_cpu = sum(n["cpu"]["allocatable"] for n in node_rows)
+        total_mem = sum(n["memory_mb"]["allocatable"] for n in node_rows)
+        cpu_used = sum(n["cpu"]["used"] for n in node_rows if n["cpu"]["used"] is not None) if metrics else None
+        mem_used = (sum(n["memory_mb"]["used"] for n in node_rows
+                        if n["memory_mb"]["used"] is not None) if metrics else None)
+        return {
+            "sources": [self.name],
+            "errors": self._errors,
+            "nodes": node_rows,
+            "namespaces": ns_rows,
+            "quotas": quota_rows,
+            "pods": {"total": len(pods), "running": phase_counts.get("Running", 0),
+                     "pending": phase_counts.get("Pending", 0), "failed": phase_counts.get("Failed", 0),
+                     "succeeded": phase_counts.get("Succeeded", 0), "restarts": pod_restarts,
+                     "problems": problems[:30]},
+            "totals": {"nodes": len(node_rows), "ready": ready_nodes,
+                       "cpu_cores": round(total_cpu, 3),
+                       "cpu_requested": round(sum(n["cpu"]["requested"] for n in node_rows), 3),
+                       "cpu_used": None if cpu_used is None else round(cpu_used, 3),
+                       "memory_mb": round(total_mem, 1),
+                       "memory_requested": round(sum(n["memory_mb"]["requested"] for n in node_rows), 1),
+                       "memory_used": None if mem_used is None else round(mem_used, 1),
+                       "pods": len(pods), "pods_running": phase_counts.get("Running", 0),
+                       "pods_pending": phase_counts.get("Pending", 0), "pods_failed": phase_counts.get("Failed", 0),
+                       "pods_problem": len(problems), "restarts": pod_restarts,
+                       "gpu_physical": sum(n["gpu"]["physical"] for n in node_rows),
+                       "gpu_slots": sum(n["gpu"]["slots"] for n in node_rows),
+                       "gpu_requested": round(sum(n["gpu"]["requested"] for n in node_rows), 3)},
+        }
+
+
+def cluster_sources_from_env() -> list:
+    """`K8S_CLUSTER_SOURCE=1` → 真实 K8s 总览；懒加载，失败在 API 响应 errors 中展示。"""
+    if os.environ.get("K8S_CLUSTER_SOURCE") != "1":
+        return []
+    return [KubernetesClusterSource()]
+
+
+def collect_cluster(sources: list) -> dict:
+    """合并多个 K8s 总览源；单源时原样返回，保持字段完整。"""
+    empty = {"sources": [], "errors": [], "nodes": [], "namespaces": [], "quotas": [],
+             "pods": {"total": 0, "running": 0, "pending": 0, "failed": 0, "succeeded": 0, "restarts": 0,
+                      "problems": []}, "totals": {}}
+    if not sources:
+        return empty
+    if len(sources) == 1:
+        try:
+            part = sources[0].collect()
+            part.setdefault("sources", [sources[0].name])
+            part.setdefault("errors", [])
+            return part
+        except Exception as exc:  # noqa: BLE001
+            empty["errors"].append({"source": getattr(sources[0], "name", "kubernetes"),
+                                    "error": f"{exc.__class__.__name__}: {str(exc)[:200]}"})
+            return empty
+    out = empty
+    for s in sources:
+        try:
+            part = s.collect()
+            out["sources"].extend(part.get("sources", [getattr(s, "name", "kubernetes")]))
+            out["errors"].extend(part.get("errors", []))
+            for k in ("nodes", "namespaces", "quotas"):
+                out[k].extend(part.get(k, []))
+            if not out["totals"] and part.get("totals"):
+                out["totals"] = part["totals"]
+            if part.get("pods"):
+                p = part["pods"]
+                for k in ("total", "running", "pending", "failed", "succeeded", "restarts"):
+                    out["pods"][k] = out["pods"].get(k, 0) + int(p.get(k, 0) or 0)
+                out["pods"]["problems"].extend(p.get("problems", []))
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append({"source": getattr(s, "name", "kubernetes"),
+                                  "error": f"{exc.__class__.__name__}: {str(exc)[:200]}"})
     return out
 
 

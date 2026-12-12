@@ -11,7 +11,7 @@ from biopulse_core.events import TOPIC_SCHEDULING, AsyncPublisher, EventBus, mak
 from biopulse_core.lease import GpuLeaseManager
 from biopulse_core.preemption import PreemptionService
 from biopulse_core.redisx import make_redis
-from biopulse_core.resources import sources_from_env
+from biopulse_core.resources import cluster_sources_from_env, sources_from_env
 from biopulse_core.scheduling import JobScheduler, SchedulerConfig
 from biopulse_core.storage import ObjectStore, make_object_store
 from biopulse_tasks import get_plugin
@@ -53,6 +53,7 @@ class AppState:
     scheduler: JobScheduler | None = None     # 异步任务排队（C-20）
     preemptions: PreemptionService | None = None   # 加急 / 抢占审批（C-21）
     gpu_sources: list = field(default_factory=list)   # 管理端 GPU 可见性数据源
+    cluster_sources: list = field(default_factory=list)  # 管理端 K8s 集群资源总览数据源
 
     def close(self) -> None:
         self.routes.stop()
@@ -97,4 +98,5 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
                     idem=IdempotencyStore(redis_client), cache=cache, routes=routes, orchestrator=orch, spool=spool,
                     leases=leases, controller_client=controller_client,
                     airflow=make_airflow_client() if airflow is _UNSET else airflow,
-                    scheduler=scheduler, preemptions=preemptions, gpu_sources=sources_from_env())
+                    scheduler=scheduler, preemptions=preemptions, gpu_sources=sources_from_env(),
+                    cluster_sources=cluster_sources_from_env())

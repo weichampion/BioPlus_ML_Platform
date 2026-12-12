@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Overview as O, PlatformAlert, Resources, ServiceRow } from "../../api/views";
 import { fmtWait, PageHeader, SegmentBar, StatCard } from "../../components/ui";
+import { ClusterPanel } from "../../components/ClusterPanel";
 import { taskTypeLabel } from "../../roles";
 
 const LEVEL: Record<PlatformAlert["level"], { color: string; label: string }> = {
@@ -42,6 +43,10 @@ export default function Overview() {
           color={s && s.running >= s.capacity ? "#b42318" : "#2f54eb"}
           footer={s ? `排队 ${s.queued} 个 · 最久等待 ${fmtWait(s.oldest_wait_s)}` : ""} /></Col>
       </Row>
+
+      <Card title="集群资源" extra={<Link to="/admin/resources">资源详情 →</Link>} loading={res.isLoading} style={{ marginTop: 16 }}>
+        {res.data?.cluster && <ClusterPanel data={res.data.cluster} compact />}
+      </Card>
 
       <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
         <Col xs={24} xl={14}>

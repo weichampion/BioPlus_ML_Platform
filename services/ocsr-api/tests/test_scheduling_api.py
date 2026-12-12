@@ -7,6 +7,21 @@ from biopulse_core.resources import StaticGpuSource
 from biopulse_core.schema import quotas, tenants
 
 
+class FakeClusterSource:
+    name = "fake"
+
+    def collect(self):
+        return {"sources": ["fake"], "errors": [], "nodes": [{"name": "node-a", "ready": True}],
+                "namespaces": [], "quotas": [],
+                "pods": {"total": 1, "running": 1, "pending": 0, "failed": 0, "succeeded": 0,
+                         "restarts": 0, "problems": []},
+                "totals": {"nodes": 1, "ready": 1, "cpu_cores": 8, "cpu_requested": 1, "cpu_used": 1,
+                           "memory_mb": 8192, "memory_requested": 1024, "memory_used": 2048,
+                           "pods": 1, "pods_running": 1, "pods_pending": 0, "pods_failed": 0,
+                           "pods_problem": 0, "restarts": 0, "gpu_physical": 0, "gpu_slots": 0,
+                           "gpu_requested": 0}}
+
+
 def submit(api, headers, priority="normal", seed=1):
     return api.client.post("/v1/jobs", files={"file": (f"p{seed}.png", png(seed), "image/png")},
                            data={"task": "ocsr", "priority": priority}, headers=headers)
@@ -59,6 +74,7 @@ def test_preemption_api_visibility_and_roles(api):
 def test_admin_resources(api):
     api.state.gpu_sources = [StaticGpuSource([{"node": "gpu-a", "index": "0", "model": "RTX 2080 Ti",
                                                "util_pct": 63.0, "mem_used_mb": 9000, "mem_total_mb": 22528}])]
+    api.state.cluster_sources = [FakeClusterSource()]
     api.state.leases.acquire("3090", tenant="team-ocsr", job_id="tj-1", priority=5000)
     api.state.leases.acquire("3090", tenant="team-path", job_id="tj-2", priority=4000)
     submit(api, api.token())
@@ -68,3 +84,4 @@ def test_admin_resources(api):
     assert r["leases"][0]["job_id"] == "tj-1" and r["leases"][0]["waiters"][0]["job_id"] == "tj-2"
     assert r["scheduler"]["queued"] == 1 and r["scheduler"]["capacity"] >= 1
     assert set(r["inference"]["limits"]) == {"interactive", "batch"} and r["preemptions"]["pending"] == 0
+    assert r["cluster"]["nodes"][0]["name"] == "node-a" and r["cluster"]["pods"]["running"] == 1
