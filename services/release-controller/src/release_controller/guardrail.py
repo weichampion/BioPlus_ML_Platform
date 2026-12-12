@@ -99,6 +99,15 @@ class PrometheusSli:  # pragma: no cover - 需要 Prometheus
         return None if v != v else v   # NaN（0/0）= 无流量
 
 
+class NoSli:
+    """没有指标源（未配置 PROM_URL）：无法判断灰度好坏，`blind` 让控制器停在当前权重，只接受人工调整。"""
+
+    blind = True
+
+    def sli(self, rule, model, arm):
+        return None
+
+
 class StaticSli:
     """测试/演示用：手动设定 SLI。"""
 

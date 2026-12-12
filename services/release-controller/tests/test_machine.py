@@ -8,6 +8,7 @@ import time
 from biopulse_core.db import utcnow
 from biopulse_core.schema import releases
 from rc_testkit import create, make_source
+from release_controller.guardrail import NoSli
 from sqlalchemy import update
 
 
@@ -115,6 +116,45 @@ def test_guardrail_auto_rollback(env):
     assert state(env, rid) == "ROLLED_BACK"
     route = env.rec.d.routes.get("ocsr")
     assert route.canary is None and route.stable.release_id == stable["release_id"]
+
+
+def test_canary_survives_brief_unreadiness(env):
+    """C-27：推理服务滚动更新造成的短暂未就绪不回滚；持续未就绪才回滚。"""
+    stable = bootstrap(env)
+    rel = create(env, "run-roll", version="1.4.1")
+    env.rec.run_until_idle()
+    rid = rel["release_id"]
+    assert state(env, rid) == "CANARY"
+    for _ in range(2):                                   # 两轮「未就绪 → 恢复」，计数必须清零
+        env.server.fail_ready = {"ocsr_decoder"}
+        env.rec.tick()
+        env.rec.tick()
+        assert state(env, rid) == "CANARY"
+        env.server.fail_ready = set()
+        env.rec.tick()
+    assert env.rec.d.routes.get("ocsr").canary.release_id == rid
+    env.server.fail_ready = {"ocsr_decoder"}
+    for _ in range(3):
+        env.rec.tick()
+    assert env.rec.d.routes.get("ocsr").canary is None
+    assert env.rec.d.routes.get("ocsr").stable.release_id == stable["release_id"]
+
+
+def test_canary_holds_without_metrics_source(env):
+    """C-27：没有指标源时不自动放量，人工仍可调整并转正。"""
+    bootstrap(env)
+    env.rec.d.sli = NoSli()
+    rel = create(env, "run-blind", version="1.4.2", auto_promote=True)
+    env.rec.run_until_idle()
+    rid = rel["release_id"]
+    with env.engine.begin() as conn:
+        conn.execute(update(releases).where(releases.c.release_id == rid).values(
+            canary_step_started_at=utcnow() - dt.timedelta(hours=5)))
+    env.rec.tick()
+    assert state(env, rid) == "CANARY" and env.rec.d.routes.get("ocsr").canary_weight == 1
+    env.rec.set_weight(rid, 100, actor="alice")
+    env.rec.promote(rid, actor="alice")
+    assert state(env, rid) == "SUCCEEDED"
 
 
 def test_canary_auto_advances_steps(env):

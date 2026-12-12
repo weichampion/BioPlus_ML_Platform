@@ -84,7 +84,10 @@ def build_reconciler(settings: Settings, *, server=None, sync=None, gates=None, 
         gates = make_gate_runner(settings)
     if sli is None:
         prom = os.environ.get("PROM_URL")
-        sli = guardrail.PrometheusSli(prom) if prom else guardrail.StaticSli()
+        if prom:
+            sli = guardrail.PrometheusSli(prom)
+        else:
+            sli = guardrail.StaticSli() if settings.mock_inference else guardrail.NoSli()
     bus = make_event_bus(settings.event_bus, redis_client=redis_client, kafka_bootstrap=settings.kafka_bootstrap)
     cfg = config or ControllerConfig(
         owner=os.environ.get("CONTROLLER_ID", socket.gethostname()),

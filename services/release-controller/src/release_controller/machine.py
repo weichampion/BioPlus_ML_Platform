@@ -82,6 +82,7 @@ class Reconciler:
         self.d = deps
         self.cfg = deps.config
         self._last_guardrail: dict[str, float] = {}
+        self._not_ready: dict[str, int] = {}                 # 连续未就绪窗口数
 
     # ================================================================== 驱动
     def tick(self) -> bool:
@@ -318,8 +319,15 @@ class Reconciler:
         self._last_guardrail[rid] = now_mono
         spec = self.spec(rel)
         if not self._all_ready(to_ref(rel)):
-            self.rollback(rid, actor="guardrail", reason="canary models not ready")
+            # 滚动更新 / 重启推理服务时会短暂未就绪：连续 N 个窗口才判定故障，期间不升权重
+            misses = self._not_ready[rid] = self._not_ready.get(rid, 0) + 1
+            self.d.store.add_event(rid, "canary_not_ready", {"streak": misses})
+            if misses < self.cfg.guardrail_windows:
+                return False
+            self._not_ready.pop(rid, None)
+            self.rollback(rid, actor="guardrail", reason=f"canary models not ready {misses}x")
             return True
+        self._not_ready.pop(rid, None)
         bad = guardrail.evaluate(self.d.sli, rel["model"], spec.release.guardrails)
         if bad:
             streak = int(rel["guardrail_streak"]) + 1
@@ -331,6 +339,8 @@ class Reconciler:
             return False
         if int(rel["guardrail_streak"]):
             self.d.store.update_fields(rid, S.CANARY.value, guardrail_streak=0)
+        if getattr(self.d.sli, "blind", False):              # 没有指标不自动放量，等人工调权重 / 转正 / 回滚
+            return False
         started = as_utc(rel["canary_step_started_at"]) or self.d.clock()
         if self.d.clock() - started < dt.timedelta(minutes=spec.release.step_minutes):
             return False
