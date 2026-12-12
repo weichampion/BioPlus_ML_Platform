@@ -390,6 +390,7 @@ curl -X POST $API/v1/datasets -H "Authorization: Bearer $TOKEN" -H 'Content-Type
 # 3) 只用已有数据集再训练：POST /v1/training-jobs {"task","dataset_version","template"}
 ```
 
+- 把人工复核过的线上样本并入下一版：请求里加 `"include_feedback": true`（同图以人工标签为准）。
 - 换成自己的数据：只需写出同格式的源清单；任务专属清洗阈值写在 `tasks/*.yaml` 的 `data.build`。
 - 训练与数据的约定是「数据集版本 + manifest 哈希」，训练代码不读 bronze / silver，也不依赖 Airflow 的中间产物。
 

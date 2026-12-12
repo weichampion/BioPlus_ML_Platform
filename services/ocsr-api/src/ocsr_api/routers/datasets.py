@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from ..airflow import AirflowError
 from ..auth import Principal, require
 from ..deps import get_state, principal
+from ..feedback_export import export_feedback
 from ..state import AppState
 
 router = APIRouter(tags=["datasets"])
@@ -86,6 +87,8 @@ class BuildBody(BaseModel):
     version: str = Field(pattern=r"^[a-z0-9][a-z0-9.\-]{1,62}$")
     sources: str = Field(description="源清单 JSONL（s3:// 或集群可达路径）")
     split_version: str = "v1"
+    include_feedback: bool = Field(default=False,
+                                   description="并入本租户该任务已复核（接受 / 修正）的样本，人工标签优先")
     train_after: bool = False
     config_uri: str | None = Field(default=None, description="train_after=true 时用于训练的配置")
 
@@ -101,7 +104,13 @@ def build_dataset(body: BuildBody, p: Principal = Depends(principal), st: AppSta
         raise ApiError("conflict", "dataset version already published (versions are immutable)")
     if st.airflow is None:
         raise ApiError("dependency_unavailable", "orchestrator (Airflow) is not configured", retry_after=60)
-    conf = {"task": spec.name, "dataset_version": body.version, "sources": body.sources,
+    sources, reviewed = body.sources, 0
+    if body.include_feedback:
+        uri, reviewed = export_feedback(st.engine, st.store, tenant=p.tenant, spec=spec, version=body.version)
+        if not reviewed:
+            raise ApiError("invalid_request", "no reviewed items for this task yet")
+        sources = f"{body.sources},{uri}"
+    conf = {"task": spec.name, "dataset_version": body.version, "sources": sources,
             "split_version": body.split_version, "train_after": body.train_after, "config_uri": body.config_uri,
             "tenant": p.tenant}
     try:
@@ -111,4 +120,5 @@ def build_dataset(body: BuildBody, p: Principal = Depends(principal), st: AppSta
                        details={"error": str(exc)[:200]}) from exc
     with st.engine.begin() as conn:
         write_audit(conn, actor=p.sub, tenant=p.tenant, action="dataset.build", resource=body.version, detail=conf)
-    return {"dag_id": BUILD_DAG, "dag_run_id": run.get("dag_run_id"), "state": run.get("state"), "conf": conf}
+    return {"dag_id": BUILD_DAG, "dag_run_id": run.get("dag_run_id"), "state": run.get("state"), "conf": conf,
+            "feedback_items": reviewed}

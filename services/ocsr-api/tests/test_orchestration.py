@@ -8,7 +8,10 @@ import httpx
 import pytest
 from api_testkit import Api
 from biopulse_core.datasets import DatasetCatalog
+from biopulse_core.schema import labels, review_items
+from biopulse_core.storage import parse_uri
 from ocsr_api.airflow import AirflowClient
+from sqlalchemy import insert
 
 
 class FakeAirflow:
@@ -94,3 +97,29 @@ def test_dataset_endpoints(orch):
                                               "train_after": True}, headers=h)
     assert r.status_code == 202 and ("build_dataset", "ds-ocsr-v2") in fake.runs
     assert api.client.get("/v1/datasets", headers=api.token(roles=["viewer"])).status_code == 403
+
+
+def test_dataset_build_includes_reviewed_items(orch):
+    """C-28：include_feedback 只带上本租户已接受 / 修正的最新标签。"""
+    api, fake = orch
+    h = api.token()
+    body = {"task": "ocsr", "version": "ocsr-fb1", "sources": "s3://bronze/base.jsonl", "include_feedback": True}
+    assert api.client.post("/v1/datasets", json=body, headers=h).status_code == 400          # 还没有复核结果
+    with api.state.engine.begin() as conn:
+        for i, (tenant, verdict) in enumerate([("acme", "corrected"), ("acme", "rejected"), ("other", "accepted"),
+                                               ("acme", "accepted")]):
+            conn.execute(insert(review_items).values(
+                item_id=f"fb-{i}", tenant=tenant, task_type="ocsr", task_name="ocsr", source="audit", status=verdict,
+                prediction={}, image_uri=f"local://bronze/images/{i}"))
+            conn.execute(insert(labels).values(item_id=f"fb-{i}", label_version=1, task_type="ocsr", tenant=tenant,
+                                               payload={"smiles": "CCO"}, source="human", review_status=verdict))
+        conn.execute(insert(labels).values(item_id="fb-3", label_version=2, task_type="ocsr", tenant="acme",
+                                           payload={}, source="human", review_status="rejected"))   # 后来改为拒绝
+    r = api.client.post("/v1/datasets", json=body, headers=h)
+    assert r.status_code == 202 and r.json()["feedback_items"] == 1
+    base, uri = r.json()["conf"]["sources"].split(",")
+    assert base == "s3://bronze/base.jsonl"
+    bucket, key = parse_uri(uri)
+    rows = [json.loads(x) for x in api.state.store.get_bytes(bucket, key).splitlines()]
+    assert [x["meta"]["review_item_id"] for x in rows] == ["fb-0"]
+    assert rows[0]["annotations"][0]["label"] == {"smiles": "CCO"}

@@ -87,7 +87,7 @@ def test_ocsr_dedupe_quarantine_reject_and_leakage(env):
     res = env.build("ocsr", "ocsr-v0.1", src)
     assert res.passed, res.gate_report["hard_failures"]
     c = res.counts
-    assert c["status_duplicate"] >= 1                      # single-dup.png
+    assert c["status_duplicate"] == 1                      # single-dup.png 与原图完全相同：剔除一份、保留一份
     assert c["status_quarantine"] >= 1                     # blurred.png（Laplacian 方差低）
     assert c["status_rejected"] == 1                       # 空 SMILES 不满足 label schema（FR-DATA-04）
     row = env.catalog.get("ocsr", "ocsr-v0.1")
@@ -95,6 +95,30 @@ def test_ocsr_dedupe_quarantine_reject_and_leakage(env):
     recs = [{**i["meta"], "split": i["split"], "group_key": i["group_key"]} for i in items]
     assert leakage_report(recs, ["group_key", "inchikey", "family_id"])["passed"]     # 三重零交集
     assert all(i["meta"]["label_key"] for i in items)
+
+
+def test_reviewed_labels_override_and_exact_duplicates_survive(env):
+    """C-28：复核回流的同图样本覆盖原标签、保留原泄漏键；完全相同的两份文档保留一份而不是都丢。"""
+    src = Path(classification_sources(env.tmp / "fb", CLASSES, per_class=24))
+    rows = [json.loads(x) for x in src.read_text().splitlines()]
+    first, exact = rows[0], rows[1]
+    old = first["annotations"][0]["label"]["label"]
+    new = next(c for c in CLASSES if c != old)
+    fb = env.tmp / "feedback.jsonl"
+    fb.write_text("\n".join(json.dumps(r) for r in [
+        {"source_uri": first["source_uri"], "source": "online-review", "license": "internal",
+         "meta": {"label_source": "human", "review_item_id": "it-9", "reviewed_at": "2026-12-12"},
+         "annotations": [{"page_no": 0, "bbox": None, "label": {"label": new}}]},
+        exact]) + "\n")
+    res = env.build("pathology-classification", "path-fb", f"{src},{fb}")
+    assert res.passed, res.gate_report["hard_failures"]
+    row = env.catalog.get("image_classification", "path-fb")
+    items = {i["source_uri"]: i for i in env.catalog.items(row["dataset_id"], limit=500)}
+    assert len(items) == 96 and res.counts["status_duplicate"] == 2     # 没有多，也没有少
+    got = items[first["source_uri"]]
+    assert got["meta"]["label_key"] == new and got["meta"]["label_source"] == "human"
+    assert got["meta"]["review_item_id"] == "it-9" and got["group_key"] == first["meta"]["slide_id"]
+    assert exact["source_uri"] in items
 
 
 def test_hard_gate_failure_blocks_publish(env):

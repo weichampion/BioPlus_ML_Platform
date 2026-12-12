@@ -2744,6 +2744,11 @@ components:
           type: string
           title: Split Version
           default: v1
+        include_feedback:
+          type: boolean
+          title: Include Feedback
+          description: 并入本租户该任务已复核（接受 / 修正）的样本，人工标签优先
+          default: false
         train_after:
           type: boolean
           title: Train After

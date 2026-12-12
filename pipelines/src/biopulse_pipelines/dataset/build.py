@@ -36,6 +36,7 @@ from .stages import (
     crop_partition,
     duplicates_in_bucket,
     ingest_partition,
+    merge_same_item,
     metadata,
     read_source,
     render_partition,
@@ -123,6 +124,9 @@ def pack_partition(shards, ctx: StageContext):
 
 def _read_manifest_rows(req: BuildRequest, engine: Engine, ctx: StageContext):
     src = req.source_manifest
+    if "," in src:                                   # 多份清单（原始数据 + 人工复核回流）
+        texts = [read_source(s.strip(), ctx.store()).decode() for s in src.split(",") if s.strip()]
+        return engine.parallelize([json.loads(x) for t in texts for x in t.splitlines() if x.strip()])
     if src.startswith(("s3://", "local://")) and engine.name == "local":
         tmp = Path(tempfile.mkdtemp()) / "sources.jsonl"
         tmp.write_bytes(read_source(src, ctx.store()))
@@ -159,7 +163,10 @@ def build_dataset(req: BuildRequest, *, engine: Engine, settings: dict, catalog:
             .map_partitions(crop_partition, ctx)
             .cache())
     errors = rows.filter(lambda r: "_error" in r).collect()
-    items = rows.filter(lambda r: "_error" not in r)
+    items = (rows.filter(lambda r: "_error" not in r)
+             .flat_map(lambda r: [(r["item_id"], r)]).group_by_key()
+             .flat_map(lambda kv: [{**merge_same_item(kv[1]), "copies": len(kv[1])}])
+             .cache())
 
     # ---- dedupe（LSH 分桶，桶内比较；剔除集合回收到驱动端再广播过滤）
     max_h = req.filters.max_phash_hamming
@@ -173,6 +180,9 @@ def build_dataset(req: BuildRequest, *, engine: Engine, settings: dict, catalog:
 
     meta_rows = [metadata(r) for r in items.map(mark_dup).collect()]
     status_counts = Counter(r["status"] for r in meta_rows)
+    merged = sum(r["copies"] - 1 for r in meta_rows)             # 内容完全相同、已合并掉的份数
+    if merged:
+        status_counts["duplicate"] += merged
     # ---- split（驱动端，只有元数据）：按 groupKey ∪ leakageKeys 的连通分量整体分配（FR-DATA-03）
     ok = component_split([r for r in meta_rows if r["status"] == "ok"], spec.data.group_key,
                          list(spec.data.leakage_keys), spec.data.ratios, req.split_version)
@@ -187,7 +197,7 @@ def build_dataset(req: BuildRequest, *, engine: Engine, settings: dict, catalog:
     if ok and gate["stats"]["largest_component_ratio"] > 0.2:   # 分量过大：泄漏键把数据粘成一团
         gate["soft_warnings"].append({"rule": "largest_component_ratio",
                                       "detail": f"{gate['stats']['largest_component_ratio']:.3f} > 0.2"})
-    total = max(len(meta_rows), 1)
+    total = max(len(meta_rows) + merged, 1)
     quarantine_rate = status_counts.get("quarantine", 0) / total
     if quarantine_rate > 0.03:
         gate["soft_warnings"].append({"rule": "quarantine_rate", "detail": f"{quarantine_rate:.3f} > 0.03"})
@@ -203,7 +213,7 @@ def build_dataset(req: BuildRequest, *, engine: Engine, settings: dict, catalog:
                 gate["stats"][f"psi_{f}"] = v
                 if v > 0.2:
                     gate["soft_warnings"].append({"rule": f"psi_{f}", "detail": f"{v:.3f} > 0.2 vs {prev['version']}"})
-    counts = {"items_total": len(meta_rows), **{f"status_{k}": v for k, v in status_counts.items()},
+    counts = {"items_total": len(meta_rows) + merged, **{f"status_{k}": v for k, v in status_counts.items()},
               **{s: n for s, n in Counter(r["split"] for r in ok).items()}, "source_errors": len(errors)}
 
     if not gate["passed"]:                                       # FR-DATA-13：硬门禁阻断发布
@@ -255,7 +265,7 @@ def build_dataset(req: BuildRequest, *, engine: Engine, settings: dict, catalog:
                   "group_key": r["group_key"], "split": r["split"], "status": r["status"],
                   "meta": {k: r.get(k) for k in ("crop_uri", "payload", "label_key", "phash", "bbox", "page_no",
                                                  "width", "height", "laplacian_var", "source", "license",
-                                                 *spec.data.leakage_keys)}}
+                                                 "label_source", "review_item_id", *spec.data.leakage_keys)}}
                  for r in ok)
     catalog.register(task_type=spec.task_type.value, task_spec=f"{spec.name}@{spec_version}", version=req.version,
                      snapshot=snapshot, split_version=req.split_version,

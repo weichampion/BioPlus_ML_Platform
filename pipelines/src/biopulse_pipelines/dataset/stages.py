@@ -39,6 +39,7 @@ from .quality import hamming, image_bytes, laplacian_var, phash, phash_bands
 
 log = logging.getLogger(__name__)
 RENDER_VERSION = "r1"
+HUMAN = "human"          # 源清单 meta.label_source：标签来自人工复核
 
 
 @dataclass(frozen=True)
@@ -225,16 +226,33 @@ def crop_partition(rows: Iterable[dict], ctx: StageContext) -> Iterator[dict]:
 # ---------------------------------------------------------------------------
 # dedupe（LSH 分桶 → 桶内两两比较）
 # ---------------------------------------------------------------------------
+def merge_same_item(copies: Iterable[dict]) -> dict:
+    """同一 item_id（内容完全相同）的多条记录合并为一条，人工复核标签优先（FR-DATA-15）。
+
+    保留原始来源的溯源与泄漏键（否则会跨 split 泄漏），只用人工记录覆盖标签及由标签派生的字段。
+    """
+    rows = sorted(copies, key=lambda r: (r["status"] != "ok", str(r["source_uri"]), str(r.get("label_key"))))
+    human = sorted((r for r in rows if r.get("label_source") == HUMAN and r["status"] == "ok"),
+                   key=lambda r: str(r.get("reviewed_at")))
+    base = [r for r in rows if r.get("label_source") != HUMAN]
+    if not human:
+        return rows[0]
+    if not base:
+        return human[-1]
+    keep = {k: base[0].get(k) for k in ("source_uri", "source", "license", "page_id", "doc_sha", "page_no", "bbox")}
+    return {**base[0], **{k: v for k, v in human[-1].items() if v is not None}, **keep}
+
+
 def band_keys(item: dict) -> Iterator[tuple[str, dict]]:
     if item.get("status") == "ok":
-        slim = {"item_id": item["item_id"], "phash": item["phash"]}
+        slim = {"item_id": item["item_id"], "phash": item["phash"], "human": item.get("label_source") == HUMAN}
         for b in phash_bands(item["phash"]):
             yield b, slim
 
 
 def duplicates_in_bucket(bucket: Iterable[dict], max_hamming: int) -> Iterator[str]:
-    """桶内近重复：保留 item_id 最小者，其余输出为待剔除。"""
-    members = sorted(bucket, key=lambda r: r["item_id"])
+    """桶内近重复：人工复核过的优先保留，其次 item_id 最小者，其余输出为待剔除。"""
+    members = sorted(bucket, key=lambda r: (not r.get("human"), r["item_id"]))
     for i, a in enumerate(members):
         for b in members[:i]:
             if hamming(a["phash"], b["phash"]) <= max_hamming:
