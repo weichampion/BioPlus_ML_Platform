@@ -39,8 +39,8 @@ from .data import DatasetIntegrityError, open_dataset
 from .eval.bootstrap import paired_bootstrap, release_decision
 from .recipes import RunContext, get_recipe
 from .tracking import make_tracker
-from .train.repro import build_manifest, mlflow_run_name, write_manifest
 from .train.arbiter_lease import ArbiterLeases
+from .train.repro import build_manifest, mlflow_run_name, write_manifest
 from .train.runner import EXIT_PREEMPTED, NoLease, TrainingRunner
 
 PRIORITY = {"training-full": 5000, "training-hpo": 4000, "batch": 2000}
@@ -240,7 +240,8 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--config", required=True)
             p.add_argument("--training-job-id", default=None)
             p.add_argument("--tenant", default=os.environ.get("BIOPULSE_TENANT", "default"))
-            p.add_argument("--gpu", default=os.environ.get("TRAIN_GPU", "3090"), help="GPU Lease 的卡 ID；none = CPU；arbiter = gpu-arbiter（13 号机显存租约）")
+            p.add_argument("--gpu", default=os.environ.get("TRAIN_GPU", "3090"),
+                           help="GPU Lease 的卡 ID；none = CPU；arbiter = gpu-arbiter（13 号机显存租约）")
             p.add_argument("--priority", default="training-full")
             p.add_argument("--lease-wait-s", type=float, default=3600)
             p.add_argument("--no-signals", dest="signals", action="store_false")

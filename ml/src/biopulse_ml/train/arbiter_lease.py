@@ -73,7 +73,7 @@ class ArbiterLeases:
 
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.url + path, data=data, method=method,
+        req = urllib.request.Request(self.url + path, data=data, method=method,  # noqa: S310 - URL 来自部署配置
                                      headers={"Content-Type": "application/json"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # 集群内地址不走代理
         try:
@@ -114,9 +114,11 @@ class ArbiterLeases:
                 "ttl_sec": int(self.ttl_s or ttl), "preemptible": bool(preemptible),
                 "allow_preempt": bool(allow_preempt), "resubmit_on_preempt": False,
                 "note": "biopulse TrainingRunner (external)",
-                # 本进程已经跑在某台机器上，租约只能记在这台（NODE_NAME 用 downward API 注入；不给时仲裁器按 pod_selector 反查）
+                # 本进程已经跑在某台机器上，租约只能记在这台
+                # （NODE_NAME 用 downward API 注入；不给时仲裁器按 pod_selector 反查）
                 **({"node": os.environ["NODE_NAME"]} if os.environ.get("NODE_NAME") else {}),
-                # 超过宽限期仍未释放时，仲裁器按此强制删除本 Pod（Pod 需带 gpu-arbiter.io/holder=<holder_label(job_id)>）
+                # 超过宽限期仍未释放时，仲裁器按此强制删除本 Pod
+                # （Pod 需带 gpu-arbiter.io/holder=<holder_label(job_id)>）
                 **({"pod_selector": {"namespace": os.environ["POD_NAMESPACE"],
                                      "labelSelector": f"gpu-arbiter.io/holder={holder_label(job_id)}"}}
                    if os.environ.get("POD_NAMESPACE") else {})})

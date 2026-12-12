@@ -8,10 +8,9 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pipelines" / "tests"))
-from fake_arbiter import FakeArbiter  # noqa: E402
-
 from biopulse_ml.train.arbiter_lease import ArbiterLeases, holder_label  # noqa: E402
 from biopulse_ml.train.runner import EXIT_PREEMPTED, TrainingRunner  # noqa: E402
+from fake_arbiter import FakeArbiter  # noqa: E402
 
 
 @pytest.fixture()
