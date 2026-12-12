@@ -378,6 +378,22 @@ BIOPULSE_TRAIN_EXECUTOR=local airflow dags test train_to_serve 2026-12-05 \
 
 ---
 
+### 7.7 从原始数据到上线模型（13 号机实测流程）
+
+```bash
+# 0) 部署（含 Airflow）：bash deploy/k8s/overlays/node13/deploy.sh
+# 1) 原始数据入 bronze，生成源清单（格式见 biopulse_pipelines/dataset/stages.py 顶部说明）
+python scripts/import_cifar10.py --train train.parquet --test test.parquet --out /tmp/raw --upload-as cifar10-22k
+# 2) 一次请求：Spark 清洗/去重/切分/门禁 → 发布数据集 → 训练 → 评估 → 导出 → 门禁 → 发布
+curl -X POST $API/v1/datasets -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d \
+  '{"task":"cifar10-classification","version":"cifar10-v1","sources":"s3://bronze/manifests/cifar10-22k.jsonl","train_after":true}'
+# 3) 只用已有数据集再训练：POST /v1/training-jobs {"task","dataset_version","template"}
+```
+
+- 换成自己的数据：只需写出同格式的源清单；任务专属清洗阈值写在 `tasks/*.yaml` 的 `data.build`。
+- 训练与数据的约定是「数据集版本 + manifest 哈希」，训练代码不读 bronze / silver，也不依赖 Airflow 的中间产物。
+
+
 ## 8. Spark 规范
 
 | 方式 | 适用 | 配置 |

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import os
 import platform
 import subprocess
 from pathlib import Path
@@ -51,8 +52,8 @@ def build_manifest(*, run_id: str, dataset: dict, hyperparams: dict, seed: int, 
     dirty = _git("status", "--porcelain", cwd=repo_dir)
     return {
         "run_id": run_id,
-        "code": {"git_sha": _git("rev-parse", "HEAD", cwd=repo_dir), "git_dirty": bool(dirty),
-                 "image_digest": image_digest},
+        "code": {"git_sha": _git("rev-parse", "HEAD", cwd=repo_dir) or os.environ.get("GIT_SHA") or None,
+                 "git_dirty": bool(dirty), "image_digest": image_digest},
         "data": dataset,
         "preprocess": preprocess or {"package": "biopulse-chem-ops", "version": _version("biopulse_chem_ops")},
         "env": {"python": platform.python_version(), "torch": _version("torch"),

@@ -58,6 +58,7 @@ class TrainingRunner:
         self.save_fn, self.load_fn = save_fn, load_fn
         self.gpu_id, self.priority, self.ttl_s, self.preemptible = gpu_id, priority, ttl_s, preemptible
         self.checkpoint_every = checkpoint_every
+        self.on_step: Callable[[int, int], None] = lambda done, total: None      # 进度回调
         self.allow_preempt = allow_preempt          # 有已审批的加急申请时才允许抢占（SPEC §17.7 C-21）
         self.wait_s, self.poll_s = wait_s, poll_s
         self._stop = threading.Event()
@@ -117,6 +118,7 @@ class TrainingRunner:
             start = self.load_fn(latest) + 1
             log.info("resumed from %s", latest)
         step = start
+        self.on_step(step, total)
         try:
             while step < total:
                 if self._stop.is_set() or self._preempt.is_set():
@@ -127,6 +129,7 @@ class TrainingRunner:
                 if (step + 1) % self.checkpoint_every == 0:
                     self.checkpoint(step)
                 step += 1
+                self.on_step(step, total)
             self.checkpoint(total - 1)
         finally:
             self.release()

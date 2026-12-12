@@ -138,7 +138,12 @@ export interface MyQueueV2 extends Omit<MyQueue, "jobs"> {
   jobs: (MyQueue["jobs"][number] & { queue?: QueueEta })[];
 }
 export interface TrainingTemplate { id: string; label: string; description?: string; configUri: string; estGpuHours?: number; default?: boolean }
+export interface TrainingProgress {
+  model: string; epochs: number | null; step: number; total: number | null; eta_s: number | null; updated_at?: string;
+  resumes: { step: number; at: string }[]; curve: ({ step: number } & Record<string, number>)[];
+}
 export interface TrainingRun {
+  progress?: TrainingProgress | null;
   training_run_id: string; mlflow_run_id: string; status: string; metrics: Record<string, number> | null;
   repro_manifest: Record<string, any> | null; artifact_uri: string | null; created_at: string; finished_at: string | null;
 }

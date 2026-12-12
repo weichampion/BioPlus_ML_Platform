@@ -37,6 +37,7 @@ from sqlalchemy import insert, select, update
 
 from .data import DatasetIntegrityError, open_dataset
 from .eval.bootstrap import paired_bootstrap, release_decision
+from .progress import ProgressReporter
 from .recipes import RunContext, get_recipe
 from .tracking import make_tracker
 from .train.arbiter_lease import ArbiterLeases
@@ -129,14 +130,20 @@ def cmd_train(args, env: Env) -> int:
                             wait_s=args.lease_wait_s, install_signal_handlers=args.signals,
                             allow_preempt=lambda: approvals.is_approved("training_job", target))
     _job_status(env, args.training_job_id, "running")
+    with env.db.begin() as conn:                                           # 续训：把 preempted 改回 running
+        conn.execute(update(training_runs).where(training_runs.c.training_run_id == args.run_id)
+                     .values(status="running"))
     with env.db.begin() as conn:
         if conn.execute(select(training_runs.c.training_run_id).where(
                 training_runs.c.training_run_id == args.run_id)).first() is None:
             conn.execute(insert(training_runs).values(
                 training_run_id=args.run_id, training_job_id=args.training_job_id, task_type=spec.task_type.value,
                 mlflow_run_id=tracker.run_id, status="running", repro_manifest=repro, artifact_uri=str(run_dir)))
+    progress = ProgressReporter(env.db, args.run_id, tracker, model=getattr(recipe, "title", recipe.name),
+                                epochs=cfg.get("hyperparams", {}).get("epochs"))
+    runner.on_step = progress.on_step
     ctx = RunContext(run_id=args.run_id, run_dir=run_dir, spec=spec, hyperparams=cfg.get("hyperparams", {}),
-                     seed=seed, runner=runner, tracker=tracker)
+                     seed=seed, runner=runner, tracker=progress)
     try:
         metrics = recipe.fit(ds, ctx)
     except SystemExit as exc:                                              # 抢占 / Lease 超时
@@ -144,6 +151,7 @@ def cmd_train(args, env: Env) -> int:
         with env.db.begin() as conn:
             conn.execute(update(training_runs).where(training_runs.c.training_run_id == args.run_id)
                          .values(status=status))
+        progress.flush()
         tracker.end("KILLED")
         raise
     with env.db.begin() as conn:

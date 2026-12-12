@@ -20,5 +20,8 @@ COPY configs/ /opt/biopulse/configs/
 WORKDIR /opt/biopulse
 RUN useradd --uid 1000 -m trainer
 ENV TASKSPEC_DIR=/etc/biopulse/tasks PYTHONUNBUFFERED=1 HOME=/tmp
+# 放在最后：每次提交都变，不影响前面各层缓存。复现 manifest 的 code.git_sha 取自这里（FR-TRAIN-02）
+ARG GIT_SHA=
+ENV GIT_SHA=${GIT_SHA}
 USER 1000
 ENTRYPOINT []

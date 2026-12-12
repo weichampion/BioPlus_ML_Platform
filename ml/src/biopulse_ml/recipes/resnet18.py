@@ -103,6 +103,7 @@ def _temperature(logits: np.ndarray, labels: np.ndarray) -> float:
 
 class ResNet18Recipe:
     name = "resnet18"
+    title = "ResNet18（ImageNet 预训练微调）"
 
     # ------------------------------------------------------------------ fit
     def fit(self, data, ctx: RunContext) -> dict:
@@ -178,6 +179,8 @@ class ResNet18Recipe:
             scaler.step(optimizer)
             scaler.update()
             scheduler.step()
+            if (step + 1) % max(1, total // 100) == 0:
+                ctx.tracker.log_metrics({"train_loss": float(loss.detach())}, step=step)
             if (step + 1) % steps_per_epoch == 0 or step == total - 1:
                 metrics = self._validate(model, val_loader, device, classes)
                 ctx.tracker.log_metrics({"train_loss": float(loss.detach().cpu())}, step=step)

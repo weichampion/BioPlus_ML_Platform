@@ -31,7 +31,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
   [ -s "$A/constraints-3.11.txt" ] || curl -fL -o "$A/constraints-3.11.txt" \
     https://raw.githubusercontent.com/apache/airflow/constraints-2.10.3/constraints-3.11.txt
   docker build -f deploy/docker/Dockerfile.trainer --build-arg BASE="${TRAINER_BASE:-$PY_BASE}" \
-    --build-arg PIP_INDEX_URL="$PIP_INDEX_URL" -t "biopulse/trainer:$TAG" .
+    --build-arg PIP_INDEX_URL="$PIP_INDEX_URL" --build-arg GIT_SHA="$(git rev-parse HEAD)" -t "biopulse/trainer:$TAG" .
   docker build -f deploy/docker/Dockerfile.airflow --build-arg BASE="${AIRFLOW_BASE:-$PY_BASE}" \
     --build-arg PIP_INDEX_URL="$PIP_INDEX_URL" --build-arg DEBIAN_MIRROR="${DEBIAN_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn}" \
     -t "biopulse/airflow:$TAG" .

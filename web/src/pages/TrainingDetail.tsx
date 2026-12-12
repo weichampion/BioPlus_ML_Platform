@@ -7,6 +7,7 @@ import { api } from "../api/client";
 import type { ModelVersions, TrainingJob } from "../api/views";
 import { ExpediteButton } from "../components/Expedite";
 import { ErrorBanner } from "../components/QuotaBanner";
+import { TrainingProgressCard } from "../components/TrainingProgress";
 import { JobStatusTag, PageHeader } from "../components/ui";
 import { useMyQueue, useTask } from "../hooks";
 import { taskTypeLabel } from "../roles";
@@ -73,10 +74,12 @@ export default function TrainingDetail() {
         {tj.status === "failed" && <Alert style={{ marginTop: 16 }} type="error" showIcon message="训练失败" description="查看编排日志（Airflow）或 MLflow 中的运行记录定位原因。" />}
       </Card>
 
+      {run?.progress && <TrainingProgressCard progress={run.progress} status={run.status} />}
+
       <Row gutter={[16, 16]}>
         <Col xs={24} xl={16}>
           <Card title="指标对门禁" extra={stable && <Typography.Text type="secondary">对比线上 {stable.semantic_version}</Typography.Text>}>
-            {!run ? <Empty description={active ? "训练完成后出现评估指标" : "没有评估记录"} /> : (
+            {!run?.metrics ? <Empty description={active ? "训练完成后出现评估指标" : "没有评估记录"} /> : (
               <Table size="middle" pagination={false} rowKey="key" dataSource={[
                 ...gateRows,
                 ...extra.map(([k, v]) => ({ key: k, metric: k, op: "—", value: v, baseline: stable?.metrics?.[k], passed: null as boolean | null })),

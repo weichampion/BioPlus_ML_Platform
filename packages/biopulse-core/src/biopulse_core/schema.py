@@ -287,6 +287,7 @@ training_runs = Table(
     Column("status", Text, nullable=False),
     Column("metrics", JsonType),
     Column("repro_manifest", JsonType),
+    Column("progress", JsonType),                      # 实时进度与曲线（C-26），见 biopulse_ml.progress
     Column("artifact_uri", Text),
     _ts("created_at", default_now=True),
     _ts("finished_at"),
