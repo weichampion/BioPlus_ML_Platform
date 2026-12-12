@@ -20,6 +20,8 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import asynccontextmanager
 
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile  # 注解在模块作用域解析，不能放进函数
+
 INVALID_CONFIDENCE_CAP = 0.35
 PRIORITY = {"interactive": 0, "batch": 1}
 
@@ -55,8 +57,13 @@ def _load_model(barrier, threads: int) -> None:
     tf.config.threading.set_intra_op_parallelism_threads(threads)
     tf.config.threading.set_inter_op_parallelism_threads(1)
     from DECIMER import predict_SMILES  # noqa: PLC0415  导入即加载模型
+    from rdkit import Chem  # noqa: PLC0415
+    from rdkit.Chem import Draw  # noqa: PLC0415
 
-    predict_SMILES(np.full((299, 299, 3), 255, dtype=np.uint8), confidence=True)      # 预热（首次构图）
+    # 用真实分子图预热：空白图几乎不触发解码，首个真实请求仍会多花 1s+
+    for smi in ("CC(=O)Oc1ccccc1C(=O)O", "CN1C=NC2=C1C(=O)N(C(=O)N2C)C"):
+        predict_SMILES(np.asarray(Draw.MolToImage(Chem.MolFromSmiles(smi), size=(500, 500)).convert("RGB")),
+                       confidence=True)
     _predict = predict_SMILES
     barrier.wait()
 
@@ -99,7 +106,8 @@ class Scheduler:
         return (ahead // self.workers + 1) * self.latency_s
 
     async def submit(self, payload, prio: int, timeout_s: float):
-        if self.estimate_s(prio) > timeout_s:
+        # 有空闲 worker 时必须放行：否则耗时估计一旦高于时限就会全部拒绝，且再无样本使其回落
+        if self.busy + len(self._heap) >= self.workers and self.estimate_s(prio) > timeout_s:
             raise AtCapacity
         fut = asyncio.get_running_loop().create_future()
         async with self._wake:
@@ -135,15 +143,19 @@ class Scheduler:
             t.cancel()
 
 
-def create_app():
-    from fastapi import FastAPI, File, Header, HTTPException, UploadFile  # noqa: PLC0415
-
+def create_app(infer=None):
+    """infer：单测注入的推理协程；缺省时启动真实模型子进程。"""
     workers = int(os.getenv("DECIMER_WORKERS", "1"))
     threads = int(os.getenv("DECIMER_THREADS", "2"))
     state: dict = {"broken": False}
 
     @asynccontextmanager
     async def lifespan(_app):
+        if infer is not None:
+            state["sched"] = Scheduler(infer, workers)
+            yield
+            state["sched"].close()
+            return
         ctx = multiprocessing.get_context("spawn")
         barrier = ctx.Barrier(workers)                     # 确保每个子进程都已加载，而不是同一个先跑完
         pool = ProcessPoolExecutor(workers, mp_context=ctx, initializer=_load_model, initargs=(barrier, threads))

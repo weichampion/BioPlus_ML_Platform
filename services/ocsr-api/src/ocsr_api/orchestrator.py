@@ -59,9 +59,10 @@ class Ctx:
         if remaining <= 0:
             raise TimeoutError
         stage = self.spec.runtime.stage_of(triton_name)
-        # 批处理有独立的长 deadline（BATCH_DEADLINE_S），单次调用不再受在线 1.8s 限制
-        triton_timeout = (remaining if self.priority == "batch" and os.environ.get("BATCH_DEADLINE_S")
-                          else float(os.environ.get("TRITON_TIMEOUT_S", str(TRITON_TIMEOUT_S))))
+        # 1.8s 只约束在线的多阶段 Triton 调用；批处理（BATCH_DEADLINE_S）和一次调用即完成的外部引擎用满剩余时间
+        unbounded = self.release.runtime == "external" or (self.priority == "batch"
+                                                           and os.environ.get("BATCH_DEADLINE_S"))
+        triton_timeout = (remaining if unbounded else float(os.environ.get("TRITON_TIMEOUT_S", str(TRITON_TIMEOUT_S))))
         t0 = time.perf_counter()
         out = await self.backend.infer(self.spec, triton_name, self.release.version_of(triton_name), inputs,
                                        priority=self.priority, timeout_s=min(triton_timeout, remaining))

@@ -1,0 +1,34 @@
+# 比镜像内 nginx.conf 多一段 /bp-*：浏览器直传/读取对象存储走同源地址（预签名 URL 以 S3_PUBLIC_ENDPOINT 签发）。
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: web-nginx, namespace: bp-online}
+data:
+  default.conf: |
+    server {
+      listen 8080;
+      root /usr/share/nginx/html;
+      client_max_body_size 210m;
+      location /v1/ {
+        proxy_pass http://ocsr-api:8080;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header Host $host;
+        proxy_read_timeout 30s;
+        proxy_buffering off;
+      }
+      # 签名覆盖 Host（含端口），必须原样透传；无有效签名的请求由对象存储拒绝
+      location ~ ^/bp-(uploads|silver-pages|silver-items|gold-predictions)/ {
+        proxy_pass http://minio.bp-data.svc.cluster.local:9000;
+        proxy_set_header Host $http_host;
+        proxy_request_buffering off;
+        proxy_read_timeout 120s;
+      }
+      location / { try_files $uri /index.html; }
+    }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: web-to-minio, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: web}}
+  policyTypes: [Egress]
+  egress: [{to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-data}}}], ports: [{port: 9000}]}]

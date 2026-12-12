@@ -5,6 +5,7 @@ resources:
   - ../../base
   - data
   - decimer-ocsr.yaml
+  - web-nginx.yaml
 images:
   - {name: harbor.local/biopulse/platform, newName: biopulse/platform, newTag: __TAG__}
   - {name: harbor.local/biopulse/web, newName: biopulse/web, newTag: __TAG__}
@@ -56,6 +57,8 @@ patches:
                   - {name: MODEL_REPOSITORY, value: /models}
                   - {name: ORT_PROVIDERS, value: cpu}
                   - {name: OCSR_DECIMER_URL, value: "http://decimer-ocsr.bp-online:19000"}
+                  # 浏览器访问平台的地址；换入口（域名/端口）时必须同步修改，否则上传与图片预览失败
+                  - {name: S3_PUBLIC_ENDPOINT, value: "http://192.168.1.13:5180"}
                   - {name: BATCH_DEADLINE_S, value: "25"}       # < job-worker 单页超时 30s
                   - {name: MAX_INFLIGHT_INTERACTIVE, value: "32"}
                   - {name: MAX_INFLIGHT_BATCH, value: "8"}
@@ -66,6 +69,18 @@ patches:
                 startupProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 3, failureThreshold: 60}
                 volumeMounts: [{name: model-registry, mountPath: /models, readOnly: true}]
             volumes: [{name: model-registry, persistentVolumeClaim: {claimName: model-registry}}]
+  - target: {kind: Deployment, name: web, namespace: bp-online}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: web, namespace: bp-online}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: web
+                volumeMounts: [{name: nginx-conf, mountPath: /etc/nginx/conf.d/default.conf, subPath: default.conf, readOnly: true}]
+            volumes: [{name: nginx-conf, configMap: {name: web-nginx}}]
   - target: {kind: HorizontalPodAutoscaler, name: ocsr-api}
     patch: |-
       - {op: replace, path: /spec/maxReplicas, value: 3}

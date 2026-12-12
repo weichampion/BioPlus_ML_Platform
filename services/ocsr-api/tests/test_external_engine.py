@@ -149,3 +149,21 @@ def test_decimer_server_confidence_is_not_constant():
     assert mod.sequence_confidence([0.99, 0.99], False) == mod.INVALID_CONFIDENCE_CAP
     assert mod.sequence_confidence([], True) == 0.0
     assert mod.canonicalize("C1CC")["valid"] is False and mod.canonicalize("")["valid"] is False
+
+
+def test_decimer_server_http_contract():
+    from fastapi.testclient import TestClient
+
+    async def infer(data):
+        return {"error": "invalid image"} if data == b"bad" else {"smiles_canonical": "C", "valid": True,
+                                                                  "confidence": 0.9}
+
+    with TestClient(_server_module().create_app(infer)) as c:
+        def post(data, **headers):
+            return c.post("/predict", files={"image": ("a.png", data, "image/png")}, headers=headers)
+
+        assert c.get("/health").json()["workers"] == 1
+        assert post(b"ok", **{"X-Timeout-Ms": "2500"}).json()["smiles_canonical"] == "C"
+        assert post(b"bad").status_code == 422
+        # 空闲时即使估计耗时高于时限也必须放行，否则引擎会永久停在拒绝状态
+        assert post(b"ok", **{"X-Timeout-Ms": "100"}).status_code == 200

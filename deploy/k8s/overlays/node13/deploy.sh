@@ -54,7 +54,7 @@ kubectl wait -n bp-online --for=condition=complete job/db-migrate --timeout=180s
 
 kubectl kustomize "$OVERLAY" | sed "s/__TAG__/$TAG/" | kubectl apply -f -
 # ConfigMap 内容变化不会触发滚动：代码更新后显式重启引擎
-kubectl annotate deploy -n bp-online decimer-ocsr "biopulse.ai/server-sha=$(sha256sum deploy/decimer/server.py | cut -c1-12)" --overwrite
+kubectl patch deploy -n bp-online decimer-ocsr --type merge -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"biopulse.ai/server-sha\":\"$(sha256sum deploy/decimer/server.py | cut -c1-12)\"}}}}}"
 for d in decimer-ocsr release-controller ocsr-api job-worker hard-example-miner web; do
   kubectl rollout status -n bp-online "deploy/$d" --timeout=360s
 done
