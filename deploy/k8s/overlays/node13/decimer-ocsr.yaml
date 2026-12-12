@@ -1,0 +1,73 @@
+# DECIMER-V2 OCSR 引擎（代码 deploy/decimer/server.py，由 deploy.sh 生成 ConfigMap decimer-server）。
+# 实测（2080Ti 机器，CPU 推理）：2 进程 × 4 线程 ≈ 1.7 张/秒、P50 1.1s；每进程 4GB+，4 进程会超出 16Gi 被 OOM。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decimer-ocsr
+  namespace: bp-online
+  labels: {app: decimer-ocsr, biopulse.ai/tenant: platform, biopulse.ai/project: serving, biopulse.ai/workload: ocsr-engine}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: decimer-ocsr}}
+  template:
+    metadata:
+      labels: {app: decimer-ocsr, biopulse.ai/tenant: platform, biopulse.ai/project: serving,
+               biopulse.ai/run-id: static, biopulse.ai/workload: ocsr-engine}
+    spec:
+      priorityClassName: online-critical
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: decimer
+          image: 192.168.1.17:30500/ocsr/backend@sha256:25a44b2fc8794453bc956b92b328962b8b74a4d03a0730d23043ab88ffa43878
+          command: ["python", "-u", "/opt/biopulse/ocsr/server.py"]
+          ports: [{name: http, containerPort: 19000}]
+          env:
+            - {name: OCSR_PORT, value: "19000"}
+            - {name: DECIMER_WORKERS, value: "2"}
+            - {name: DECIMER_THREADS, value: "4"}
+            - {name: HOME, value: /tmp}
+            - {name: TF_CPP_MIN_LOG_LEVEL, value: "3"}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+          startupProbe: {httpGet: {path: /health, port: 19000}, periodSeconds: 5, failureThreshold: 60}
+          readinessProbe: {httpGet: {path: /health, port: 19000}, periodSeconds: 5, timeoutSeconds: 3}
+          livenessProbe: {httpGet: {path: /health, port: 19000}, periodSeconds: 10, timeoutSeconds: 5}
+          resources: {requests: {cpu: "4", memory: 8Gi}, limits: {cpu: "8", memory: 12Gi}}
+          volumeMounts:
+            - {name: code, mountPath: /opt/biopulse/ocsr, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: code, configMap: {name: decimer-server}}
+        - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: decimer-ocsr, namespace: bp-online}
+spec: {selector: {app: decimer-ocsr}, ports: [{name: http, port: 19000, targetPort: 19000}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: ocsr-api-to-decimer, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: ocsr-api}}
+  policyTypes: [Egress]
+  egress: [{to: [{podSelector: {matchLabels: {app: decimer-ocsr}}}], ports: [{port: 19000}]}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: decimer-ocsr, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: decimer-ocsr}}
+  policyTypes: [Ingress]
+  ingress: [{from: [{podSelector: {matchLabels: {app: ocsr-api}}}], ports: [{port: 19000}]}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: redis, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: redis}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchExpressions: [{key: app, operator: In, values: [ocsr-api, job-worker, hard-example-miner, release-controller]}]}
+      ports: [{port: 6379}]

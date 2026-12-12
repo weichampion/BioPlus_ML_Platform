@@ -1,0 +1,130 @@
+# 平台自带的 PG / Redis / S3（RustFS），不借用其他项目（ptp / imp）的实例。单副本，仅用于单节点环境。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: postgres-data, namespace: bp-data}
+spec: {accessModes: [ReadWriteOnce], storageClassName: local-path, resources: {requests: {storage: 20Gi}}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: minio-data, namespace: bp-data}
+spec: {accessModes: [ReadWriteOnce], storageClassName: local-path, resources: {requests: {storage: 100Gi}}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: redis-data, namespace: bp-online}
+spec: {accessModes: [ReadWriteOnce], storageClassName: local-path, resources: {requests: {storage: 5Gi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: bp-data
+  labels: {app: postgres, biopulse.ai/tenant: platform, biopulse.ai/project: data, biopulse.ai/workload: database}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata:
+      labels: {app: postgres, biopulse.ai/tenant: platform, biopulse.ai/project: data,
+               biopulse.ai/run-id: static, biopulse.ai/workload: database}
+    spec:
+      priorityClassName: platform
+      nodeSelector: {kubernetes.io/hostname: llm1}
+      securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999,
+                        seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: postgres
+          image: 192.168.1.17:30500/imp/postgres:16
+          ports: [{name: pg, containerPort: 5432}]
+          env:
+            - {name: POSTGRES_USER, value: biopulse}
+            - {name: POSTGRES_DB, value: biopulse}
+            - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: biopulse-data, key: POSTGRES_PASSWORD}}}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          resources: {requests: {cpu: 500m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
+          readinessProbe: {exec: {command: [pg_isready, -U, biopulse, -d, biopulse]}, periodSeconds: 5}
+          livenessProbe: {exec: {command: [pg_isready, -U, biopulse, -d, biopulse]}, initialDelaySeconds: 30, periodSeconds: 10}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: postgres-data}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: bp-data}
+spec: {selector: {app: postgres}, ports: [{name: pg, port: 5432, targetPort: 5432}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minio
+  namespace: bp-data
+  labels: {app: minio, biopulse.ai/tenant: platform, biopulse.ai/project: data, biopulse.ai/workload: object-store}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: minio}}
+  template:
+    metadata:
+      labels: {app: minio, biopulse.ai/tenant: platform, biopulse.ai/project: data,
+               biopulse.ai/run-id: static, biopulse.ai/workload: object-store}
+    spec:
+      priorityClassName: platform
+      nodeSelector: {kubernetes.io/hostname: llm1}
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001,
+                        seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: rustfs
+          image: 192.168.1.17:30500/imp/rustfs:1.0.0
+          args: ["--address", ":9000", "/data"]
+          ports: [{name: s3, containerPort: 9000}]
+          env:
+            - {name: RUSTFS_ACCESS_KEY, valueFrom: {secretKeyRef: {name: biopulse-data, key: MINIO_ACCESS_KEY}}}
+            - {name: RUSTFS_SECRET_KEY, valueFrom: {secretKeyRef: {name: biopulse-data, key: MINIO_SECRET_KEY}}}
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
+          readinessProbe: {httpGet: {path: /minio/health/live, port: 9000}, periodSeconds: 5}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: minio-data}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: minio, namespace: bp-data}
+spec: {selector: {app: minio}, ports: [{name: s3, port: 9000, targetPort: 9000}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: bp-online
+  labels: {app: redis, biopulse.ai/tenant: platform, biopulse.ai/project: serving, biopulse.ai/workload: cache}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata:
+      labels: {app: redis, biopulse.ai/tenant: platform, biopulse.ai/project: serving,
+               biopulse.ai/run-id: static, biopulse.ai/workload: cache}
+    spec:
+      priorityClassName: platform
+      nodeSelector: {kubernetes.io/hostname: llm1}
+      securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 1000, fsGroup: 1000,
+                        seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: redis
+          image: 192.168.1.17:30500/imp/redis:7.4.2-alpine
+          # 路由与事件流都在 Redis：AOF 持久化，重启不丢线上路由
+          command: ["sh", "-c", "exec redis-server --appendonly yes --dir /data --requirepass \"$REDIS_PASSWORD\""]
+          ports: [{name: redis, containerPort: 6379}]
+          env: [{name: REDIS_PASSWORD, valueFrom: {secretKeyRef: {name: biopulse-redis, key: REDIS_PASSWORD}}}]
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 1Gi}}
+          readinessProbe: {exec: {command: ["sh", "-c", "REDISCLI_AUTH=$REDIS_PASSWORD redis-cli ping | grep -q PONG"]}, periodSeconds: 5}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: redis-data}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis, namespace: bp-online}
+spec: {selector: {app: redis}, ports: [{name: redis, port: 6379, targetPort: 6379}]}

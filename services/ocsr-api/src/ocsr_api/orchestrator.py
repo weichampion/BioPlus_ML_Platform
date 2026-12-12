@@ -32,7 +32,7 @@ from biopulse_tasks import get_plugin
 from . import metrics
 from .backend import BackendError
 from .cache import ResultCache
-from .routes_cache import RouteCache, mock_route
+from .routes_cache import RouteCache, external_route, mock_route
 
 API_DEADLINE_S = 2.8
 TRITON_TIMEOUT_S = 1.8
@@ -59,7 +59,9 @@ class Ctx:
         if remaining <= 0:
             raise TimeoutError
         stage = self.spec.runtime.stage_of(triton_name)
-        triton_timeout = float(os.environ.get("TRITON_TIMEOUT_S", str(TRITON_TIMEOUT_S)))
+        # 批处理有独立的长 deadline（BATCH_DEADLINE_S），单次调用不再受在线 1.8s 限制
+        triton_timeout = (remaining if self.priority == "batch" and os.environ.get("BATCH_DEADLINE_S")
+                          else float(os.environ.get("TRITON_TIMEOUT_S", str(TRITON_TIMEOUT_S))))
         t0 = time.perf_counter()
         out = await self.backend.infer(self.spec, triton_name, self.release.version_of(triton_name), inputs,
                                        priority=self.priority, timeout_s=min(triton_timeout, remaining))
@@ -97,7 +99,9 @@ class Orchestrator:
     def __init__(self, *, specs, backend, routes: RouteCache, cache: ResultCache, publisher, spool=None,
                  mock: bool = False, limits: dict[str, int] | None = None,
                  queue_limits: dict[str, int] | None = None,
-                 max_queue_wait_s: float | None = None) -> None:
+                 max_queue_wait_s: float | None = None,
+                 external_engines: dict[str, str] | None = None) -> None:
+        self.external_engines = external_engines or {}      # task_type → 外部引擎名（无自研发布时使用）
         self.specs = specs
         self.backend = backend
         self.routes = routes
@@ -117,7 +121,7 @@ class Orchestrator:
         self._waiters: dict[str, deque[asyncio.Future]] = {k: deque() for k in self.limits}
         self._singleflight: dict[tuple[int, str], asyncio.Future] = {}
         self.stats = {"admitted": 0, "queued_waits": 0, "shed_429": 0, "coalesced_hits": 0}
-        self.breaker = CircuitBreaker()
+        self._breakers: dict[str, CircuitBreaker] = {}     # 按模型隔离：OCSR 故障不影响分类
 
     # ---------------------------------------------------------------- 准入 / 有界排队 / 降级
     def _degrade_level(self, priority: str) -> str | None:
@@ -183,9 +187,15 @@ class Orchestrator:
         self.inflight[priority] = max(0, self.inflight[priority] - 1)
         metrics.INFLIGHT.labels(priority).set(self.inflight[priority])
 
+    def breaker_for(self, model_key: str) -> CircuitBreaker:
+        return self._breakers.setdefault(model_key, CircuitBreaker())
+
     def resolve_route(self, spec):
         cfg = self.routes.get(spec.model_key)
         if cfg is None:
+            engine = self.external_engines.get(spec.task_type.value)
+            if engine:
+                return external_route(spec, engine)
             if self.mock:
                 return mock_route(spec)
             raise ApiError("model_unavailable", f"no release serving task {spec.name}", retry_after=30)
@@ -197,17 +207,19 @@ class Orchestrator:
                         trace_id: str | None = None, job_id: str | None = None, page_no: int | None = None,
                         image_uri: str | None = None, request_id: str | None = None) -> tuple[dict, dict]:
         t_start = time.monotonic()
-        deadline_s = float(os.environ.get("API_DEADLINE_S", str(API_DEADLINE_S)))
-        deadline = t_start + deadline_s
         request_id = request_id or new_id("req")
         options = dict(options or {})
         priority = priority if priority in self.limits else "interactive"
+        deadline_s = float((os.environ.get("BATCH_DEADLINE_S") if priority == "batch" else None)
+                           or os.environ.get("API_DEADLINE_S", str(API_DEADLINE_S)))
+        deadline = t_start + deadline_s
         try:
             spec = self.specs.get(task)
         except KeyError as exc:
             raise ApiError("not_found", f"unknown task {task}") from exc
         plugin = get_plugin(spec.task_type)
-        if not self.breaker.allow():
+        breaker = self.breaker_for(spec.model_key)
+        if not breaker.allow():
             raise ApiError("model_unavailable", "inference backend unavailable (circuit open)", retry_after=5,
                            details={"degraded": "L4"})
 
@@ -282,11 +294,16 @@ class Orchestrator:
                     if rem <= 0:
                         raise TimeoutError
                     results = await asyncio.wait_for(plugin.serving(spec).run(ctx, image), timeout=rem)
-                    self.breaker.record(True)
+                    breaker.record(True)
                 except TimeoutError as exc:
                     raise ApiError("inference_timeout", "inference deadline exceeded") from exc
                 except BackendError as exc:
-                    self.breaker.record(False)
+                    if exc.overloaded:
+                        self.stats["shed_429"] += 1
+                        raise ApiError("rate_limited", "inference engine at capacity", retry_after=1,
+                                       details={"reason": "engine_at_capacity",
+                                                "use_async": priority == "batch"}) from exc
+                    breaker.record(False)
                     if exc.timeout:
                         raise ApiError("inference_timeout", "triton timeout") from exc
                     raise ApiError("model_unavailable", "inference backend error", retry_after=2) from exc

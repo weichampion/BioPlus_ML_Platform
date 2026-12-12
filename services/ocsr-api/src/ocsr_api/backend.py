@@ -25,12 +25,15 @@ import numpy as np
 from biopulse_tasks import get_plugin
 from PIL import Image
 
+from .routes_cache import EXTERNAL_VERSION
+
 log = logging.getLogger(__name__)
 
 
 class BackendError(RuntimeError):
-    def __init__(self, message: str, retryable: bool = True, timeout: bool = False):
+    def __init__(self, message: str, retryable: bool = True, timeout: bool = False, overloaded: bool = False):
         super().__init__(message)
+        self.overloaded = overloaded          # 容量满（非故障）：返回 429，不计入熔断
         self.retryable = retryable
         self.timeout = timeout
 
@@ -237,6 +240,13 @@ class OnnxLocalBackend:
                 self.stats["providers"][f"{name}:{version}"] = provider
             return self._sessions[key]
 
+    def prewarm(self, cfg) -> None:
+        """路由生效前加载 stable / canary 的全部模型（CUDA 库冷加载实测近 10s，远超 2.8s deadline）。"""
+        for release in (cfg.stable, cfg.canary):
+            for m in (release.models if release is not None else ()):
+                if int(m.version) != EXTERNAL_VERSION:
+                    self._session(m.name, m.version)
+
     def _run_direct(self, sess: Any, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         names = [o.name for o in sess.get_outputs()]
         feeds = {i.name: np.ascontiguousarray(inputs[i.name]) for i in sess.get_inputs()}
@@ -396,24 +406,37 @@ class DecimerHttpBackend:
         self.url = url.rstrip("/")
         limits = httpx.Limits(max_connections=max(32, max_concurrency * 4),
                               max_keepalive_connections=max(16, max_concurrency * 2))
-        self.client = httpx.AsyncClient(base_url=self.url, timeout=30.0, limits=limits)
+        self.client = httpx.AsyncClient(base_url=self.url, timeout=30.0, limits=limits,
+                                        trust_env=False)   # 集群内地址不走代理
         self._sem = asyncio.Semaphore(max_concurrency)
         self._cache: dict[int, tuple[list[str], list[float]]] = {}
         self._next_handle = 1
 
-    async def _predict_crop(self, chw: np.ndarray, timeout_s: float) -> tuple[str, float]:
+    async def _predict_crop(self, chw: np.ndarray, timeout_s: float,
+                            priority: str = "interactive") -> tuple[str, float]:
         rgb = ((np.asarray(chw, dtype=np.float32).transpose(1, 2, 0) * 0.5 + 0.5) * 255.0).clip(0, 255).astype(np.uint8)
         buf = io.BytesIO()
         Image.fromarray(rgb, mode="RGB").save(buf, format="PNG")
         png_bytes = buf.getvalue()
-        async with self._sem:
-            try:
-                r = await self.client.post("/predict", files={"image": ("crop.png", png_bytes, "image/png")},
-                                           timeout=max(2.0, timeout_s))
-            except httpx.TimeoutException as exc:
-                raise BackendError("decimer ocsr timeout", timeout=True) from exc
-            except httpx.HTTPError as exc:
-                raise BackendError(f"decimer ocsr error: {exc}") from exc
+        # 引擎按剩余时间自行准入（429 = 容量不足，非故障）；本地信号量只限制单副本的在途连接数
+        t_enter = time.monotonic()
+        try:
+            await asyncio.wait_for(self._sem.acquire(), timeout=max(0.05, timeout_s))
+        except TimeoutError as exc:
+            raise BackendError("decimer ocsr at capacity", overloaded=True) from exc
+        try:
+            left = max(0.05, timeout_s - (time.monotonic() - t_enter))
+            r = await self.client.post("/predict", files={"image": ("crop.png", png_bytes, "image/png")},
+                                       headers={"X-Timeout-Ms": str(int(left * 1000)), "X-Request-Priority": priority},
+                                       timeout=left)
+        except httpx.TimeoutException as exc:
+            raise BackendError("decimer ocsr timeout", timeout=True) from exc
+        except httpx.HTTPError as exc:
+            raise BackendError(f"decimer ocsr error: {exc}") from exc
+        finally:
+            self._sem.release()
+        if r.status_code == 429:
+            raise BackendError("decimer ocsr at capacity", overloaded=True)
         if r.status_code >= 500:
             raise BackendError(f"decimer ocsr 5xx: {r.text[:200]}")
         if r.status_code != 200:
@@ -432,7 +455,8 @@ class DecimerHttpBackend:
             return {"boxes": boxes}
         if stage == "encoder":
             batch = np.asarray(inputs["image"])
-            preds = await asyncio.gather(*(self._predict_crop(batch[i], timeout_s) for i in range(batch.shape[0])))
+            preds = await asyncio.gather(
+                *(self._predict_crop(batch[i], timeout_s, priority) for i in range(batch.shape[0])))
             handle = self._next_handle
             self._next_handle += 1
             self._cache[handle] = ([p[0] for p in preds], [p[1] for p in preds])
@@ -474,18 +498,22 @@ class DecimerHttpBackend:
 
 
 class HybridBackend:
-    """多任务真实推理路由后端：ONNX 任务走 GPU/CPU 动态微批 ORT，OCSR 任务走集群 DECIMER-V2 服务。"""
+    """多任务真实推理路由后端：外部路由（EXTERNAL_VERSION）的 OCSR 走 DECIMER-V2；已发布的模型一律走 primary。"""
 
     def __init__(self, primary: InferenceBackend, ocsr_backend: InferenceBackend | None = None) -> None:
         self.primary = primary
         self.ocsr_backend = ocsr_backend
+
+    def prewarm(self, cfg) -> None:
+        if hasattr(self.primary, "prewarm"):
+            self.primary.prewarm(cfg)
 
     @property
     def stats(self) -> dict:
         return getattr(self.primary, "stats", {})
 
     async def infer(self, spec, triton_name, version, inputs, *, priority, timeout_s):
-        if self.ocsr_backend is not None and getattr(spec.task_type, "value", str(spec.task_type)) == "ocsr":
+        if self.ocsr_backend is not None and int(version) == EXTERNAL_VERSION:
             return await self.ocsr_backend.infer(spec, triton_name, version, inputs,
                                                  priority=priority, timeout_s=timeout_s)
         return await self.primary.infer(spec, triton_name, version, inputs, priority=priority, timeout_s=timeout_s)

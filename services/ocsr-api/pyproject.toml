@@ -12,6 +12,7 @@ dependencies = [
 
 [project.optional-dependencies]
 triton = ["tritonclient[grpc]>=2.44"]
+onnx = ["onnxruntime>=1.18"]          # INFERENCE_BACKEND=onnx-local
 
 [project.scripts]
 ocsr-api = "ocsr_api.app:main"

@@ -1,27 +1,30 @@
-# 统一 Python 服务镜像（ocsr-api / release-controller / job-worker / ml gates）
-#   docker build -f deploy/docker/Dockerfile.python --build-arg SERVICE=ocsr-api -t biopulse/ocsr-api .
+# 平台 Python 镜像：ocsr-api / release-controller / job-worker / ml gates 共用一个镜像（入口由 K8s args 指定）
+#   docker build -f deploy/docker/Dockerfile.python -t biopulse/platform .
+#   国内构建可加：--build-arg BASE=docker.m.daocloud.io/library/python:3.11-slim --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 # 供应链（SPEC §14.2）：基础镜像应按 digest 固定；CI 中 Trivy 扫描 + cosign 签名。
-FROM python:3.11-slim AS build
-ARG SERVICE=ocsr-api
+ARG BASE=python:3.11-slim
+FROM ${BASE} AS build
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ENV PIP_INDEX_URL=${PIP_INDEX_URL}
 WORKDIR /src
-RUN pip install --no-cache-dir --upgrade pip wheel
 COPY packages/ packages/
 COPY services/ services/
 COPY ml/ ml/
 COPY pipelines/ pipelines/
 RUN pip wheel --no-cache-dir -w /wheels \
       ./packages/biopulse-core[postgres,kafka,s3] ./packages/biopulse-chem-ops[chem] ./packages/biopulse-tasks \
-      ./ml ./pipelines ./services/${SERVICE}
+      ./ml ./pipelines ./services/ocsr-api[triton,onnx] ./services/job-worker ./services/release-controller[onnx]
 
-FROM python:3.11-slim
-ARG SERVICE=ocsr-api
+FROM ${BASE}
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 TASKSPEC_DIR=/etc/biopulse/tasks
 RUN useradd --uid 1000 --create-home biopulse
 COPY --from=build /wheels /wheels
-RUN pip install --no-cache-dir /wheels/*.whl && rm -rf /wheels
+RUN pip install --no-cache-dir --no-index --find-links /wheels /wheels/*.whl && rm -rf /wheels
 COPY tasks/ /etc/biopulse/tasks/
+COPY alembic.ini /opt/biopulse/alembic.ini
+COPY migrations/ /opt/biopulse/migrations/
 USER 1000
 WORKDIR /home/biopulse
-EXPOSE 8080
-# 入口由 compose / K8s 指定：ocsr-api | release-controller | job-worker run | job-worker miner
+EXPOSE 8080 8090
+# 入口：ocsr-api | release-controller | job-worker run | job-worker miner
 CMD ["ocsr-api"]

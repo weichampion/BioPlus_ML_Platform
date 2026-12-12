@@ -21,7 +21,7 @@ x-svc-env: &svc-env
   AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD:-admin}
 
 x-python: &python
-  build: {context: ., dockerfile: deploy/docker/Dockerfile.python, args: {SERVICE: ocsr-api}}
+  build: {context: ., dockerfile: deploy/docker/Dockerfile.python}
   image: biopulse/platform:dev
   restart: unless-stopped
   depends_on:

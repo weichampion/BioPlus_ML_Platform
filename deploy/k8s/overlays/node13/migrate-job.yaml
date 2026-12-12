@@ -1,0 +1,22 @@
+# 数据库迁移：必须先于服务启动（服务自身的 create_all 只兜底建表，不记录 alembic 版本）。由 deploy.sh 执行并等待完成。
+apiVersion: batch/v1
+kind: Job
+metadata: {name: db-migrate, namespace: bp-online, labels: {app: db-migrate}}
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata: {labels: {app: db-migrate, biopulse.ai/tenant: platform}}
+    spec:
+      restartPolicy: Never
+      priorityClassName: platform
+      nodeSelector: {kubernetes.io/hostname: llm1}
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: migrate
+          image: biopulse/platform:__TAG__
+          workingDir: /opt/biopulse
+          command: ["alembic", "upgrade", "head"]
+          envFrom: [{secretRef: {name: biopulse-secrets}}]
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}

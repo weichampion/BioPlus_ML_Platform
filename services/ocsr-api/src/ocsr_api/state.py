@@ -70,11 +70,14 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
     specs = TaskSpecRepository(engine, settings.taskspec_dir)
     for spec, _ in specs.list():          # 启动时加载插件（RDKit 等），避免首个请求承担导入开销
         get_plugin(spec.task_type)
+    external_engines: dict[str, str] = {}
     if backend is None:
         kind = os.environ.get("INFERENCE_BACKEND", "mock" if settings.mock_inference else "triton")
         decimer_url = os.environ.get("OCSR_DECIMER_URL", "").strip()
         ocsr_be = (DecimerHttpBackend(decimer_url, max_concurrency=env_int("OCSR_DECIMER_CONCURRENCY", 8))
                    if decimer_url else None)
+        if ocsr_be is not None:
+            external_engines["ocsr"] = "decimer-v2"
         if kind in ("onnx-local", "hybrid"):
             onnx_be = OnnxLocalBackend(os.environ.get("MODEL_REPOSITORY", "./.data/model_repository"))
             backend = HybridBackend(onnx_be, ocsr_be) if ocsr_be is not None else onnx_be
@@ -87,8 +90,10 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
         else:
             triton_be = TritonGrpcBackend(settings.triton_url)
             backend = HybridBackend(triton_be, ocsr_be) if ocsr_be is not None else triton_be
-    routes = RouteCache(redis_client)
+    routes = RouteCache(redis_client, prepare=getattr(backend, "prewarm", None))
     if start_background:
+        for spec, _ in specs.list():      # 启动时同步加载已发布模型：完成前不监听端口，readiness 不通过
+            routes.refresh(spec.model_key)
         routes.start()
     cache = ResultCache(redis_client)
     spool = ImageSpool(store)
@@ -96,7 +101,8 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
     limits = {"interactive": env_int("MAX_INFLIGHT_INTERACTIVE", 128),
               "batch": env_int("MAX_INFLIGHT_BATCH", 32)}
     orch = Orchestrator(specs=specs, backend=backend, routes=routes, cache=cache, publisher=publisher, spool=spool,
-                        mock=settings.mock_inference, limits=limits)
+                        mock=settings.mock_inference, limits=limits,
+                        external_engines=external_engines)
     leases = GpuLeaseManager(engine)
     scheduler = JobScheduler(engine, SchedulerConfig.from_env())
     preemptions = PreemptionService(engine, scheduler, leases,

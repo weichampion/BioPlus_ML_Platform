@@ -9,6 +9,9 @@ dependencies = [
   "kubernetes>=29",
 ]
 
+[project.optional-dependencies]
+onnx = ["onnxruntime>=1.18"]          # MODEL_SERVER=onnx-local 与 G1/G2 门禁
+
 [project.scripts]
 release-controller = "release_controller.app:main"
 

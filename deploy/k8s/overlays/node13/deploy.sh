@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# 在 13 号机（llm1）上构建、导入并部署平台。可重复执行；不会覆盖已有密钥和数据。
+#   bash deploy/k8s/overlays/node13/deploy.sh            # 构建 + 部署
+#   SKIP_BUILD=1 TAG=<已导入的 tag> bash .../deploy.sh    # 只部署
+set -euo pipefail
+cd "$(dirname "$0")/../../../.."
+OVERLAY=deploy/k8s/overlays/node13
+TAG=${TAG:-$(git rev-parse --short HEAD)}
+PY_BASE=${PY_BASE:-docker.m.daocloud.io/library/python:3.11-slim}
+NGINX_BASE=${NGINX_BASE:-docker.1ms.run/nginxinc/nginx-unprivileged:1.27-alpine}
+PIP_INDEX_URL=${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+# 本机 shell 通常设置了 HTTP 代理，kubectl 经代理访问 API Server 会 TLS 超时
+API_HOST=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}' | sed -E 's#https?://([^:/]+).*#\1#')
+export NO_PROXY="${NO_PROXY:-localhost,127.0.0.1},$API_HOST" no_proxy="${no_proxy:-localhost,127.0.0.1},$API_HOST"
+
+if [ "${SKIP_BUILD:-0}" != 1 ]; then
+  docker build -f deploy/docker/Dockerfile.python --build-arg BASE="$PY_BASE" --build-arg PIP_INDEX_URL="$PIP_INDEX_URL" \
+    -t "biopulse/platform:$TAG" .
+  # 国内镜像源拿不到 node 基础镜像：前端在本机构建，再用同一份 nginx 配置打包
+  ctx=$(mktemp -d); trap 'rm -rf "$ctx"' EXIT
+  (cd web && { [ -e node_modules ] || npm ci; } && npx tsc --noEmit -p . && npx vite build --outDir "$ctx/dist" --emptyOutDir)
+  cp deploy/docker/nginx.conf "$ctx/"
+  printf 'FROM %s\nCOPY nginx.conf /etc/nginx/conf.d/default.conf\nCOPY dist /usr/share/nginx/html\nEXPOSE 8080\n' \
+    "$NGINX_BASE" > "$ctx/Dockerfile"
+  docker build -t "biopulse/web:$TAG" "$ctx"
+  for i in platform web; do docker save "biopulse/$i:$TAG" | ctr -n k8s.io images import -; done
+fi
+
+mkdir -p /data/biopulse/pv/{model-registry,release-artifacts,redis,postgres,minio}
+kubectl apply -f deploy/k8s/base/00-namespaces.yaml
+
+# 密钥只在首次生成，之后复用（重新生成会导致 PG 密码与数据目录不一致、制品签名失效）
+if ! kubectl get secret -n bp-online biopulse-secrets >/dev/null 2>&1; then
+  r() { openssl rand -hex 24; }
+  pg=$(r) ak=$(openssl rand -hex 10) sk=$(r) rd=$(r)
+  kubectl create secret generic biopulse-data -n bp-data --from-literal=POSTGRES_PASSWORD="$pg" \
+    --from-literal=MINIO_ACCESS_KEY="$ak" --from-literal=MINIO_SECRET_KEY="$sk"
+  kubectl create secret generic biopulse-redis -n bp-online --from-literal=REDIS_PASSWORD="$rd"
+  kubectl create secret generic biopulse-secrets -n bp-online \
+    --from-literal=PG_DSN="postgresql://biopulse:$pg@postgres.bp-data:5432/biopulse" \
+    --from-literal=REDIS_URL="redis://:$rd@redis.bp-online:6379/0" \
+    --from-literal=MINIO_ACCESS_KEY="$ak" --from-literal=MINIO_SECRET_KEY="$sk" \
+    --from-literal=INTERNAL_TOKEN="$(r)" --from-literal=AUTH_DEV_SECRET="$(r)" --from-literal=ARTIFACT_HMAC_SECRET="$(r)"
+fi
+kubectl create configmap decimer-server -n bp-online --from-file=deploy/decimer/server.py --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl apply -k "$OVERLAY/data"
+kubectl rollout status -n bp-data deploy/postgres deploy/minio --timeout=180s
+kubectl rollout status -n bp-online deploy/redis --timeout=120s
+
+kubectl delete job -n bp-online db-migrate --ignore-not-found
+sed "s/__TAG__/$TAG/" "$OVERLAY/migrate-job.yaml" | kubectl apply -f -
+kubectl wait -n bp-online --for=condition=complete job/db-migrate --timeout=180s
+
+kubectl kustomize "$OVERLAY" | sed "s/__TAG__/$TAG/" | kubectl apply -f -
+# ConfigMap 内容变化不会触发滚动：代码更新后显式重启引擎
+kubectl annotate deploy -n bp-online decimer-ocsr "biopulse.ai/server-sha=$(sha256sum deploy/decimer/server.py | cut -c1-12)" --overwrite
+for d in decimer-ocsr release-controller ocsr-api job-worker hard-example-miner web; do
+  kubectl rollout status -n bp-online "deploy/$d" --timeout=360s
+done
+kubectl get pods -n bp-online -o wide

@@ -1,0 +1,108 @@
+# 单节点环境：全部固定在 13 号机（llm1），自带 PG / Redis / S3。用 deploy.sh 部署（镜像 tag、密钥、迁移顺序由它处理）。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - data
+  - decimer-ocsr.yaml
+images:
+  - {name: harbor.local/biopulse/platform, newName: biopulse/platform, newTag: __TAG__}
+  - {name: harbor.local/biopulse/web, newName: biopulse/web, newTag: __TAG__}
+patches:
+  # ---- 集群不具备的依赖：Kyverno CRD、Ingress 控制器；Triton 需整卡独占，与 13 上常驻 GPU 服务冲突 ----
+  - patch: '{$patch: delete, apiVersion: kyverno.io/v1, kind: ClusterPolicy, metadata: {name: bp-require-tenant-label}}'
+  - patch: '{$patch: delete, apiVersion: kyverno.io/v1, kind: ClusterPolicy, metadata: {name: bp-require-resources}}'
+  - patch: '{$patch: delete, apiVersion: kyverno.io/v1, kind: ClusterPolicy, metadata: {name: bp-block-gpu-in-online}}'
+  - patch: '{$patch: delete, apiVersion: kyverno.io/v1, kind: ClusterPolicy, metadata: {name: bp-require-checkpoint}}'
+  - patch: '{$patch: delete, apiVersion: kyverno.io/v1, kind: ClusterPolicy, metadata: {name: bp-block-hostpath}}'
+  - patch: '{$patch: delete, apiVersion: kyverno.io/v1, kind: ClusterPolicy, metadata: {name: bp-gpu-requires-priority}}'
+  - patch: '{$patch: delete, apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: bp-online}}'
+  - patch: '{$patch: delete, apiVersion: apps/v1, kind: Deployment, metadata: {name: triton-ocsr, namespace: bp-online}}'
+  - patch: '{$patch: delete, apiVersion: v1, kind: Service, metadata: {name: triton-ocsr, namespace: bp-online}}'
+  # K8s 保留 system-* 前缀，自定义同名 PriorityClass 会被 API Server 拒绝
+  - patch: '{$patch: delete, apiVersion: scheduling.k8s.io/v1, kind: PriorityClass, metadata: {name: system-critical}}'
+  # base 配额（limits.cpu 12）装不下 API×2 + 引擎 + worker；按本节点可用量上调
+  - target: {kind: ResourceQuota, name: quota, namespace: bp-online}
+    patch: |-
+      - {op: replace, path: /spec/hard/requests.cpu, value: "12"}
+      - {op: replace, path: /spec/hard/limits.cpu, value: "28"}
+  - target: {kind: ConfigMap, name: biopulse-config, namespace: bp-online}
+    patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: biopulse-config}
+      data:
+        EVENT_BUS: redis
+        OBJECT_STORE: s3
+        MINIO_ENDPOINT: http://minio.bp-data:9000
+        S3_BUCKET_PREFIX: bp-
+        S3_AUTO_CREATE_BUCKETS: "1"
+        # 尚无 OIDC IdP：dev 登录 + 随机签名密钥。/v1/dev/token 可签发 admin，因此只开 ClusterIP，禁止对外暴露。
+        AUTH_MODE: dev
+        # 本环境未部署 Airflow：留空则 API 只发事件、不触发 DAG
+        AIRFLOW_URL: ""
+  - target: {kind: Deployment, name: ocsr-api, namespace: bp-online}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: ocsr-api, namespace: bp-online}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: api
+                env:
+                  - {name: INFERENCE_BACKEND, value: onnx-local}
+                  - {name: MODEL_REPOSITORY, value: /models}
+                  - {name: ORT_PROVIDERS, value: cpu}
+                  - {name: OCSR_DECIMER_URL, value: "http://decimer-ocsr.bp-online:19000"}
+                  - {name: BATCH_DEADLINE_S, value: "25"}       # < job-worker 单页超时 30s
+                  - {name: MAX_INFLIGHT_INTERACTIVE, value: "32"}
+                  - {name: MAX_INFLIGHT_BATCH, value: "8"}
+                  - {name: PG_POOL_SIZE, value: "5"}
+                  - {name: PG_MAX_OVERFLOW, value: "10"}
+                  - {name: PROM_URL, value: ""}
+                # 启动时要同步加载已发布模型，给足时间再做存活检查
+                startupProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 3, failureThreshold: 60}
+                volumeMounts: [{name: model-registry, mountPath: /models, readOnly: true}]
+            volumes: [{name: model-registry, persistentVolumeClaim: {claimName: model-registry}}]
+  - target: {kind: HorizontalPodAutoscaler, name: ocsr-api}
+    patch: |-
+      - {op: replace, path: /spec/maxReplicas, value: 3}
+  - target: {kind: Deployment, name: job-worker, namespace: bp-online}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: job-worker, namespace: bp-online}
+      spec:
+        replicas: 1
+        template:
+          spec:
+            containers:
+              - name: worker
+                env:
+                  - {name: WORKER_CONCURRENCY, value: "2"}
+                  - {name: MAX_INFLIGHT_PAGES, value: "2"}
+                  - {name: GPU_QUEUE_TOKENS, value: "4"}
+                  - {name: JOB_AGING_SECONDS, value: "300"}
+                  - {name: PG_POOL_SIZE, value: "5"}
+  - target: {kind: Deployment, name: release-controller, namespace: bp-online}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: release-controller, namespace: bp-online}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: controller
+                env:
+                  - {name: MODEL_SERVER, value: onnx-local}
+                  - {name: ORT_PROVIDERS, value: cpu}
+                  - {name: ARTIFACT_SIGNER, value: hmac}         # 镜像内无 cosign；密钥来自 biopulse-secrets
+                  - {name: PROM_URL, value: ""}                  # 未接入指标：自动回滚不生效，只能手动回滚
+                  - {name: PG_POOL_SIZE, value: "5"}
+  # ---- 固定节点（放最后：kustomize 在 JSON6902 之后再做合并补丁会重新序列化并解析失败）----
+  - target: {kind: Deployment}
+    patch: |-
+      - {op: add, path: /spec/template/spec/nodeSelector, value: {kubernetes.io/hostname: llm1}}
