@@ -145,3 +145,17 @@ def test_quality_features():
     assert psi_against(hist, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) == pytest.approx(0, abs=1e-6)
     assert psi_against(hist, [10] * 10) > 0.2
     assert Filters().max_phash_hamming == 6 and json.dumps(str(uuid.uuid4()))
+
+
+def test_build_params_precedence():
+    """命令行 > TaskSpec data.build > 平台默认；CIFAR-10 原图 32×32，用平台默认会被全部隔离。"""
+    from biopulse_pipelines.dataset import cli
+    from biopulse_tasks import load_taskspec_dir
+
+    specs = load_taskspec_dir(Path(__file__).resolve().parents[2] / "tasks")
+    base = ["--task", "t", "--version", "v", "--sources", "s"]
+    cifar = cli.build_params(cli.parse(base), specs["cifar10-classification"])
+    assert cifar["min_side_px"] == 32 and cifar["min_laplacian_var"] == 0 and cifar["min_per_split"] == 1000
+    assert cli.build_params(cli.parse(base), specs["ocsr"]) == cli.BUILD_DEFAULTS
+    args = cli.parse([*base, "--min-side-px", "16"])
+    assert cli.build_params(args, specs["cifar10-classification"])["min_side_px"] == 16

@@ -1,20 +1,35 @@
-# Airflow（scheduler / webserver / worker）：providers + Java（spark-submit 客户端）+ BioPulse 任务库与 DAG
+# Airflow（scheduler / webserver）：providers + Java（spark-submit 客户端）+ BioPulse DAG
 #   docker build -f deploy/docker/Dockerfile.airflow -t harbor.local/biopulse/airflow:0.1.0 .
-FROM apache/airflow:2.10.3-python3.11
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends openjdk-17-jre-headless \
+# Airflow 2.x 锁定 SQLAlchemy 1.4，平台代码需要 2.x：平台代码装进独立 venv（/opt/bp-venv），
+# Airflow 环境只放不依赖数据库的 biopulse_pipelines（--no-deps），DAG 经 BIOPULSE_PYTHON 子进程调用。
+ARG BASE=python:3.11-slim
+FROM ${BASE}
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG DEBIAN_MIRROR=http://deb.debian.org
+ENV PIP_INDEX_URL=${PIP_INDEX_URL} PIP_NO_CACHE_DIR=1
+RUN sed -i "s#http://deb.debian.org#${DEBIAN_MIRROR}#" /etc/apt/sources.list.d/debian.sources \
+ && apt-get update && apt-get install -y --no-install-recommends openjdk-21-jre-headless procps tini \
  && rm -rf /var/lib/apt/lists/*
-ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-USER airflow
-COPY --chown=airflow packages/ /src/packages/
-COPY --chown=airflow pipelines/ /src/pipelines/
-COPY --chown=airflow ml/ /src/ml/
-COPY --chown=airflow tasks/ /etc/biopulse/tasks/
-# 本地执行器（BIOPULSE_TRAIN_EXECUTOR=local）需要 ml 包与 onnx 运行时；K8s 模式下训练在 trainer 镜像里跑
-RUN pip install --no-cache-dir "apache-airflow-providers-apache-spark>=4.10" \
-      "apache-airflow-providers-cncf-kubernetes>=8.4" "pyspark>=3.5,<4" onnx onnxruntime \
-      /src/packages/biopulse-core[postgres,s3] /src/packages/biopulse-chem-ops[chem] /src/packages/biopulse-tasks \
-      /src/pipelines /src/ml
-COPY --chown=airflow pipelines/airflow/dags/ /opt/airflow/dags/
-COPY --chown=airflow pipelines/spark/ /opt/biopulse/pipelines/spark/
-ENV TASKSPEC_DIR=/etc/biopulse/tasks BIOPULSE_APP_ROOT=/opt/biopulse
+# 来源：https://raw.githubusercontent.com/apache/airflow/constraints-2.10.3/constraints-3.11.txt（先下载到 deploy/docker/assets/）
+COPY deploy/docker/assets/constraints-3.11.txt /constraints.txt
+RUN pip install "apache-airflow==2.10.3" apache-airflow-providers-postgres apache-airflow-providers-cncf-kubernetes \
+      apache-airflow-providers-apache-spark apache-airflow-providers-fab psycopg2-binary "pyspark==3.5.3" -c /constraints.txt
+RUN python -m venv /opt/bp-venv
+COPY packages/ /src/packages/
+COPY pipelines/ /src/pipelines/
+COPY ml/ /src/ml/
+# ml + onnx 只供 BIOPULSE_TRAIN_EXECUTOR=local（单机 CPU 训练）使用
+RUN /opt/bp-venv/bin/pip install "pyspark==3.5.3" httpx onnx onnxruntime /src/packages/biopulse-core[postgres,s3] \
+      /src/packages/biopulse-chem-ops[chem] /src/packages/biopulse-tasks /src/pipelines /src/ml \
+ && pip install --no-deps /src/pipelines && rm -rf /src
+COPY tasks/ /etc/biopulse/tasks/
+COPY pipelines/airflow/dags/ /opt/airflow/dags/
+COPY configs/ /opt/airflow/configs/
+COPY pipelines/spark/ /opt/biopulse/pipelines/spark/
+RUN useradd --uid 1000 -d /opt/airflow airflow && mkdir -p /opt/airflow/logs && chown -R 1000:1000 /opt/airflow
+ENV AIRFLOW_HOME=/opt/airflow HOME=/opt/airflow TASKSPEC_DIR=/etc/biopulse/tasks BIOPULSE_APP_ROOT=/opt/biopulse \
+    BIOPULSE_PYTHON=/opt/bp-venv/bin/python PYTHONUNBUFFERED=1
+USER 1000
+WORKDIR /opt/airflow
+ENTRYPOINT ["tini", "--"]
+CMD ["airflow", "version"]

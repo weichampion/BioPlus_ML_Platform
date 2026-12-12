@@ -214,7 +214,10 @@ class S3ObjectStore:  # pragma: no cover - 需要 MinIO
         return self.uri(bucket, key)
 
     def get_bytes(self, bucket, key):
-        return self.client.get_object(Bucket=self._b(bucket), Key=key)["Body"].read()
+        try:
+            return self.client.get_object(Bucket=self._b(bucket), Key=key)["Body"].read()
+        except self.client.exceptions.NoSuchKey as exc:      # 与 LocalObjectStore 一致：单个源缺失不应让整个构建崩溃
+            raise FileNotFoundError(f"{bucket}/{key}") from exc
 
     def exists(self, bucket, key):
         from botocore.exceptions import ClientError  # noqa: PLC0415

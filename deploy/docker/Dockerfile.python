@@ -23,6 +23,8 @@ RUN pip install --no-cache-dir --no-index --find-links /wheels /wheels/*.whl && 
 COPY tasks/ /etc/biopulse/tasks/
 COPY alembic.ini /opt/biopulse/alembic.ini
 COPY migrations/ /opt/biopulse/migrations/
+# 模型仓库骨架（每个模型的 config.pbtxt）：发布控制器同步模型前必须先播种（SPEC §9.5）
+COPY deploy/triton/model_repository/ /opt/biopulse/model_repository/
 USER 1000
 WORKDIR /home/biopulse
 EXPOSE 8080 8090

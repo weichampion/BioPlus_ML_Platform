@@ -6,6 +6,7 @@ resources:
   - data
   - decimer-ocsr.yaml
   - web-nginx.yaml
+  - airflow.yaml
 images:
   - {name: harbor.local/biopulse/platform, newName: biopulse/platform, newTag: __TAG__}
   - {name: harbor.local/biopulse/web, newName: biopulse/web, newTag: __TAG__}
@@ -27,7 +28,8 @@ patches:
     patch: |-
       - {op: replace, path: /spec/hard/requests.cpu, value: "12"}
       - {op: replace, path: /spec/hard/limits.cpu, value: "28"}
-  - target: {kind: ConfigMap, name: biopulse-config, namespace: bp-online}
+  # 五个命名空间各有一份 biopulse-config（训练 / 编排 / 在线），必须指向同一套 PG / Redis / S3
+  - target: {kind: ConfigMap, name: biopulse-config}
     patch: |-
       apiVersion: v1
       kind: ConfigMap
@@ -40,8 +42,6 @@ patches:
         S3_AUTO_CREATE_BUCKETS: "1"
         # 尚无 OIDC IdP：dev 登录 + 随机签名密钥。/v1/dev/token 可签发 admin，因此只开 ClusterIP，禁止对外暴露。
         AUTH_MODE: dev
-        # 本环境未部署 Airflow：留空则 API 只发事件、不触发 DAG
-        AIRFLOW_URL: ""
   - target: {kind: Deployment, name: ocsr-api, namespace: bp-online}
     patch: |-
       apiVersion: apps/v1
@@ -59,6 +59,8 @@ patches:
                   - {name: OCSR_DECIMER_URL, value: "http://decimer-ocsr.bp-online:19000"}
                   # 浏览器访问平台的地址；换入口（域名/端口）时必须同步修改，否则上传与图片预览失败
                   - {name: S3_PUBLIC_ENDPOINT, value: "http://192.168.1.13:5180"}
+                  - {name: AIRFLOW_USERNAME, valueFrom: {secretKeyRef: {name: airflow-api, key: AIRFLOW_USERNAME}}}
+                  - {name: AIRFLOW_PASSWORD, valueFrom: {secretKeyRef: {name: airflow-api, key: AIRFLOW_PASSWORD}}}
                   - {name: BATCH_DEADLINE_S, value: "25"}       # < job-worker 单页超时 30s
                   - {name: MAX_INFLIGHT_INTERACTIVE, value: "32"}
                   - {name: MAX_INFLIGHT_BATCH, value: "8"}
@@ -109,6 +111,13 @@ patches:
       spec:
         template:
           spec:
+            initContainers:                       # 播种模型仓库骨架；-n：不覆盖已发布的版本
+              - name: seed-models
+                image: harbor.local/biopulse/platform:0.1.0
+                command: ["sh", "-c", "cp -rn /opt/biopulse/model_repository/. /models/ || true; ls /models"]
+                resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 128Mi}}
+                securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+                volumeMounts: [{name: model-registry, mountPath: /models}]
             containers:
               - name: controller
                 env:

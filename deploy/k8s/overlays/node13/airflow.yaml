@@ -1,0 +1,103 @@
+# Airflow（单副本 LocalExecutor）：编排数据集构建与训练。元数据库用平台 PG 的独立库 airflow（deploy.sh 创建）。
+# Spark 以 local[*] 在 scheduler 容器内运行；GPU 阶段提交给 gpu-arbiter，不在本 Pod 内训练。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: airflow-logs, namespace: bp-orchestration}
+spec: {accessModes: [ReadWriteOnce], storageClassName: local-path, resources: {requests: {storage: 10Gi}}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: airflow-worker, namespace: bp-orchestration}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow
+  namespace: bp-orchestration
+  labels: {app: airflow, biopulse.ai/tenant: platform, biopulse.ai/project: orchestration, biopulse.ai/workload: orchestrator}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: airflow}}
+  template:
+    metadata:
+      labels: {app: airflow, biopulse.ai/tenant: platform, biopulse.ai/project: orchestration,
+               biopulse.ai/run-id: static, biopulse.ai/workload: orchestrator}
+    spec:
+      serviceAccountName: airflow-worker
+      priorityClassName: platform
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000,
+                        seccompProfile: {type: RuntimeDefault}}
+      initContainers:
+        - name: migrate
+          image: biopulse/airflow:__TAG__
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              airflow db migrate
+              airflow users create -r Admin -u "$AIRFLOW_USERNAME" -p "$AIRFLOW_PASSWORD" -f bp -l bp -e airflow@localhost || true
+          envFrom: &env
+            - configMapRef: {name: biopulse-config}
+            - configMapRef: {name: airflow-config}
+            - secretRef: {name: biopulse-secrets}
+            - secretRef: {name: airflow-secrets}
+          resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {cpu: "2", memory: 1Gi}}
+          securityContext: &sc {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+      containers:
+        - name: scheduler
+          image: biopulse/airflow:__TAG__
+          command: ["tini", "--", "airflow", "scheduler"]
+          envFrom: *env
+          resources: {requests: {cpu: "1", memory: 2Gi}, limits: {cpu: "8", memory: 8Gi}}
+          livenessProbe:
+            exec: {command: ["sh", "-c", "airflow jobs check --job-type SchedulerJob --local"]}
+            initialDelaySeconds: 60
+            periodSeconds: 60
+            timeoutSeconds: 30
+            failureThreshold: 5
+          securityContext: *sc
+          volumeMounts: &vm
+            - {name: logs, mountPath: /opt/airflow/logs}
+            - {name: tmp, mountPath: /tmp}
+        - name: webserver
+          image: biopulse/airflow:__TAG__
+          command: ["tini", "--", "airflow", "webserver"]
+          ports: [{name: http, containerPort: 8080}]
+          envFrom: *env
+          resources: {requests: {cpu: 200m, memory: 1Gi}, limits: {cpu: "2", memory: 2Gi}}
+          readinessProbe: {httpGet: {path: /health, port: 8080}, periodSeconds: 10, timeoutSeconds: 5}
+          securityContext: *sc
+          volumeMounts: *vm
+      volumes:
+        - {name: logs, persistentVolumeClaim: {claimName: airflow-logs}}
+        - {name: tmp, emptyDir: {sizeLimit: 20Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: airflow-webserver, namespace: bp-orchestration}
+spec: {selector: {app: airflow}, ports: [{name: http, port: 8080, targetPort: 8080}]}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: airflow-config, namespace: bp-orchestration}
+data:
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__PARALLELISM: "8"
+  AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
+  AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
+  AIRFLOW__WEBSERVER__WORKERS: "2"
+  AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "False"
+  AIRFLOW_CONN_SPARK_DEFAULT: '{"conn_type": "spark", "host": "local[6]"}'
+  BIOPULSE_SPARK_DRIVER_MEMORY: 2g
+  BIOPULSE_REGISTRY: biopulse
+  BIOPULSE_IMAGE_TAG: __TAG__
+  GIT_SHA: __TAG__
+  BIOPULSE_GPU_POOL: arbiter-n13
+  BIOPULSE_ARBITER_GPUMEM_MB: "6000"
+  BIOPULSE_ARBITER_CPU: "4"
+  BIOPULSE_ARBITER_MEMORY: 8Gi
+  BIOPULSE_ARBITER_CPU_LIMIT: "8"
+  BIOPULSE_ARBITER_MEMORY_LIMIT: 14Gi
+  PG_POOL_SIZE: "2"

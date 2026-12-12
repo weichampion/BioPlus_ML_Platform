@@ -127,8 +127,10 @@ def _read_manifest_rows(req: BuildRequest, engine: Engine, ctx: StageContext):
         tmp = Path(tempfile.mkdtemp()) / "sources.jsonl"
         tmp.write_bytes(read_source(src, ctx.store()))
         src = str(tmp)
-    if engine.name == "spark" and src.startswith("s3://"):
-        src = "s3a://" + src[len("s3://"):]
+    if engine.name == "spark" and src.startswith(("s3://", "local://")):
+        # 清单由驱动端经对象存储客户端读取再分发：桶前缀、凭据与其它阶段一致，也不需要 hadoop-aws
+        text = read_source(src, ctx.store()).decode()
+        return engine.parallelize([json.loads(x) for x in text.splitlines() if x.strip()])
     return engine.read_jsonl(src)
 
 

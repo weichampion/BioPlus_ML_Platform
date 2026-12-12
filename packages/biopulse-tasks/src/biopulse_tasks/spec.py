@@ -49,11 +49,21 @@ class OutputSpec(_Model):
     label_schema: dict[str, Any] | None = Field(default=None, alias="labelSchema")
 
 
+class DataBuildSpec(_Model):
+    """数据集构建的任务级参数；未填的项用平台默认值（SPEC §7.5 / §7.6）。"""
+    min_laplacian_var: float | None = Field(default=None, alias="minLaplacianVar", ge=0)
+    min_side_px: int | None = Field(default=None, alias="minSidePx", ge=1)
+    max_phash_hamming: int | None = Field(default=None, alias="maxPhashHamming", ge=0)
+    min_per_split: int | None = Field(default=None, alias="minPerSplit", ge=1)
+    min_per_class: int | None = Field(default=None, alias="minPerClass", ge=1)
+
+
 class DataSpec(_Model):
     split: str
     group_key: str = Field(alias="groupKey")
     leakage_keys: list[str] = Field(default_factory=list, alias="leakageKeys")
     ratios: dict[str, float] = Field(default_factory=lambda: {"train": 0.8, "val": 0.1, "test": 0.1})
+    build: DataBuildSpec | None = None
 
 
 class RuntimeSpec(_Model):

@@ -74,3 +74,48 @@ spec:
     required:
       nodeSelectorTerms:
         - matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llm1]}]
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n13-train-ocsr}
+spec:
+  capacity: {storage: 200Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: local-path
+  claimRef: {namespace: bp-training-ocsr, name: training-artifacts}
+  local: {path: /data/biopulse/pv/train-ocsr}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llm1]}]
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n13-train-path}
+spec:
+  capacity: {storage: 100Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: local-path
+  claimRef: {namespace: bp-training-path, name: training-artifacts}
+  local: {path: /data/biopulse/pv/train-path}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llm1]}]
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n13-airflow-logs}
+spec:
+  capacity: {storage: 10Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: local-path
+  claimRef: {namespace: bp-orchestration, name: airflow-logs}
+  local: {path: /data/biopulse/pv/airflow-logs}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llm1]}]

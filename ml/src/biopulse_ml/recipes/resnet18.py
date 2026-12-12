@@ -23,7 +23,7 @@ from biopulse_chem_ops.image import decode_image, preprocess
 from biopulse_tasks import TaskSpec
 from biopulse_tasks.metrics import confusion_matrix, expected_calibration_error, macro_f1, softmax
 from biopulse_tasks.plugins.classification import preprocess_config
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, Sampler
 
 from . import RunContext
 
@@ -53,16 +53,26 @@ class _ImageSamples(Dataset):
         return torch.from_numpy(x), self.classes.index(label)
 
 
+class _ResumableSampler(Sampler[int]):
+    """按 (seed, epoch) 确定性打乱，可从 epoch 中任一位置开始：续训时剩余样本与未中断时完全一致。"""
+
+    def __init__(self, n: int, seed: int) -> None:
+        self.n, self.seed, self.epoch, self.start = n, seed, 0, 0
+
+    def __len__(self) -> int:
+        return self.n - self.start
+
+    def __iter__(self):
+        g = torch.Generator()
+        g.manual_seed(self.seed * 100_003 + self.epoch)
+        return iter(torch.randperm(self.n, generator=g)[self.start:].tolist())
+
+
 def _build_model(num_classes: int, *, pretrained: bool, device: torch.device) -> nn.Module:
     from torchvision.models import ResNet18_Weights, resnet18  # noqa: PLC0415
 
-    weights = ResNet18_Weights.DEFAULT if pretrained else None
-    try:
-        model = resnet18(weights=weights)
-    except Exception:  # noqa: BLE001 - 离线环境无权重缓存：退化为从零训练
-        if not pretrained:
-            raise
-        model = resnet18(weights=None)
+    # 权重取自 TORCH_HOME（训练镜像内置）；拿不到就失败，不静默退化成从零训练（指标会差很多且难以察觉）
+    model = resnet18(weights=ResNet18_Weights.DEFAULT if pretrained else None)
     model.fc = nn.Linear(model.fc.in_features, num_classes)
     return model.to(device)
 
@@ -107,7 +117,9 @@ class ResNet18Recipe:
             raise RuntimeError("empty train split")
         train_ds, val_ds = _ImageSamples(train_samples, spec), _ImageSamples(val_samples, spec)
         workers = _num_workers(hp["workers"])
-        train_loader = DataLoader(train_ds, batch_size=int(hp["batch_size"]), shuffle=True,
+        torch.manual_seed(ctx.seed)
+        sampler = _ResumableSampler(len(train_ds), ctx.seed)
+        train_loader = DataLoader(train_ds, batch_size=int(hp["batch_size"]), sampler=sampler,
                                   num_workers=workers, pin_memory=device.type == "cuda", drop_last=False)
         val_loader = DataLoader(val_ds, batch_size=int(hp["batch_size"]) * 2, shuffle=False,
                                 num_workers=min(workers, 4), pin_memory=device.type == "cuda")
@@ -123,7 +135,8 @@ class ResNet18Recipe:
 
         def save(path: Path, step: int) -> None:
             torch.save({"state_dict": state["model"].state_dict(), "optimizer": state["optimizer"].state_dict(),
-                        "step": step, "temperature": state["temperature"], "classes": classes,
+                        "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(), "step": step,
+                        "temperature": state["temperature"], "classes": classes,
                         "input_shape": list(spec.input.shape)}, path)
 
         def load(path: Path) -> int:
@@ -131,22 +144,28 @@ class ResNet18Recipe:
             state["model"].load_state_dict(ckpt["state_dict"])
             if ckpt.get("optimizer"):
                 state["optimizer"].load_state_dict(ckpt["optimizer"])
+            if ckpt.get("scheduler"):                    # 缺了它，续训会从初始学习率重新走一遍余弦
+                scheduler.load_state_dict(ckpt["scheduler"])
+            if ckpt.get("scaler"):
+                scaler.load_state_dict(ckpt["scaler"])
             state["temperature"] = float(ckpt.get("temperature", 1.0))
             state["step"] = int(ckpt.get("step", 0))
             return state["step"]
 
         ctx.runner.save_fn, ctx.runner.load_fn = save, load
 
-        def batch_stream():
+        def batch_stream(step: int):
+            sampler.epoch, offset = divmod(step, steps_per_epoch)
+            sampler.start = offset * int(hp["batch_size"])
             while True:
                 yield from train_loader
+                sampler.epoch, sampler.start = sampler.epoch + 1, 0
 
-        stream = batch_stream()
-        skip = (state["step"] + 1) % steps_per_epoch if state["step"] >= 0 else 0
-        for _ in range(skip):
-            next(stream)
-
+        stream, resumed_at = None, 0
+        model.train()
         for step in ctx.runner.steps(total):
+            if stream is None:                           # 首次进入时 checkpoint 才已加载，从实际起点取数据
+                stream, resumed_at = batch_stream(step), step
             x, y = next(stream)
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
@@ -163,6 +182,7 @@ class ResNet18Recipe:
                 metrics = self._validate(model, val_loader, device, classes)
                 ctx.tracker.log_metrics({"train_loss": float(loss.detach().cpu())}, step=step)
                 ctx.tracker.log_metrics({f"val_{k}": v for k, v in metrics.items()}, step=step)
+                model.train()                            # _validate 切到了 eval；不切回则后续 epoch 的 BN 被冻结
 
         # 温度校准：在 val 上最小化 NLL
         logits, labels = self._logits(model, val_loader, device)
@@ -170,6 +190,7 @@ class ResNet18Recipe:
         state["temperature"] = temperature
         metrics = self._metrics(logits / temperature, labels)
         metrics["temperature"] = temperature
+        metrics["resumed_at_step"], metrics["total_steps"] = resumed_at, total
         torch.save({"state_dict": model.state_dict(), "optimizer": optimizer.state_dict(),
                     "temperature": temperature, "classes": classes, "input_shape": list(spec.input.shape)},
                    ctx.run_dir / "model.pt")

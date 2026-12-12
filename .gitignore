@@ -11,3 +11,6 @@ node_modules/
 web/dist/
 artifacts/
 out/
+
+# 镜像构建素材（脚本下载）
+deploy/docker/assets/

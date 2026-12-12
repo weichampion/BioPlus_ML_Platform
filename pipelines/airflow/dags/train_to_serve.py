@@ -34,6 +34,11 @@ EXECUTOR = os.environ.get("BIOPULSE_TRAIN_EXECUTOR", "kubernetes")   # kubernete
 GPU_POOL = os.environ.get("BIOPULSE_GPU_POOL", "3090")   # 3090（整卡 KPO）| arbiter | arbiter-n13 | arbiter-n17（显存租约）
 ARBITER_NODE = {"arbiter-n13": "13", "arbiter-n17": "17"}.get(GPU_POOL)   # None = 仲裁器挑
 ARBITER_GPUMEM_MB = int(os.environ.get("BIOPULSE_ARBITER_GPUMEM_MB", "8000"))
+# 仲裁器作业的 CPU / 内存申请：默认值按大内存节点设定，单机环境用环境变量下调，否则 Pod 会一直 Pending
+ARBITER_REQUESTS = {"cpu": os.environ.get("BIOPULSE_ARBITER_CPU", "4"),
+                    "memory": os.environ.get("BIOPULSE_ARBITER_MEMORY", "16Gi")}
+ARBITER_LIMITS = {"cpu": os.environ.get("BIOPULSE_ARBITER_CPU_LIMIT", "8"),
+                  "memory": os.environ.get("BIOPULSE_ARBITER_MEMORY_LIMIT", "24Gi")}
 TRAINER = f"{REGISTRY}/trainer:{TAG}"          # deploy/docker/Dockerfile.python --build-arg SERVICE=... + torch
 RUN = "{{ run_id }}"
 CLI = ["python", "-m", "biopulse_ml.cli"]
@@ -54,7 +59,6 @@ COMMON = dict(
     reattach_on_restart=True,
     get_logs=True,
     log_events_on_failure=True,
-    do_xcom_push=True,                           # biopulse_ml.cli 写 /airflow/xcom/return.json
     retries=2,                                   # SPEC §8.2：失败重试 2 次，指数退避
     retry_delay=timedelta(minutes=2),
     retry_exponential_backoff=True,
@@ -70,13 +74,24 @@ COMMON = dict(
                    k8s.V1VolumeMount(name="dshm", mount_path="/dev/shm")],  # noqa: S108 - 共享内存挂载点
 )
 
+# bp-training-* 强制 PodSecurity restricted
+RESTRICTED = dict(
+    security_context=k8s.V1PodSecurityContext(run_as_non_root=True, run_as_user=1000, run_as_group=1000, fs_group=1000,
+                                              seccomp_profile=k8s.V1SeccompProfile(type="RuntimeDefault")),
+    container_security_context=k8s.V1SecurityContext(allow_privilege_escalation=False,
+                                                     capabilities=k8s.V1Capabilities(drop=["ALL"])),
+)
+
+# 输出不被下游使用的阶段不推 XCom：sidecar 容器没有 securityContext，会被 restricted 命名空间拒绝
 CPU = dict(
+    do_xcom_push=False,
     container_resources=k8s.V1ResourceRequirements(requests={"cpu": "2", "memory": "4Gi"},
                                                    limits={"cpu": "4", "memory": "8Gi"}),
     priority_class_name="batch",
 )
 
 GPU_TRAIN = dict(
+    do_xcom_push=True,                           # biopulse_ml.cli 写 /airflow/xcom/return.json
     node_selector={"gpu-model": "rtx-3090"},
     tolerations=[k8s.V1Toleration(key="dedicated", operator="Equal", value="training", effect="NoSchedule")],
     container_resources=k8s.V1ResourceRequirements(
@@ -103,7 +118,7 @@ def arbiter_stage(stage: str, args: list, workload: str, **ctx):
         env={"ARTIFACT_ROOT": "/artifacts/runs", "EXPORT_UPLOAD": "1", "BIOPULSE_TENANT": conf.get("tenant", "team-ocsr")},
         env_from=ser(COMMON["env_from"]), volumes=ser(COMMON["volumes"]), volume_mounts=ser(COMMON["volume_mounts"]),
         service_account=COMMON["service_account_name"], annotations={"biopulse.ai/checkpoint": "true"},
-        requests={"cpu": "4", "memory": "16Gi"}, limits={"cpu": "8", "memory": "24Gi"})
+        requests=ARBITER_REQUESTS, limits=ARBITER_LIMITS)
     return GA.run_stage(stage=stage, run_id=ctx["run_id"], template=tpl,
                         gpumem_mb=int(conf.get("gpumem_mb", ARBITER_GPUMEM_MB)),
                         priority=conf.get("priority", "training-full"), tenant=conf.get("tenant", "team-ocsr"),
@@ -118,17 +133,17 @@ def arbiter_stage(stage: str, args: list, workload: str, **ctx):
 
 
 def _on_success(context):
-    T.update_training_job(context["dag_run"].conf.get("training_job_id"), "succeeded")
+    T.call("update_training_job", training_job_id=context["dag_run"].conf.get("training_job_id"), status="succeeded")
 
 
 def _on_failure(context):
-    T.update_training_job(context["dag_run"].conf.get("training_job_id"), "failed")
+    T.call("update_training_job", training_job_id=context["dag_run"].conf.get("training_job_id"), status="failed")
 
 
 def validate_conf(**ctx):
     conf = T.training_conf(ctx["dag_run"].conf)
-    T.update_training_job(conf.get("training_job_id"), "running",
-                          orchestrator_ref=f"airflow:train_to_serve/{ctx['run_id']}")
+    T.call("update_training_job", training_job_id=conf.get("training_job_id"), status="running",
+           orchestrator_ref=f"airflow:train_to_serve/{ctx['run_id']}")
     return conf
 
 
@@ -158,7 +173,8 @@ with DAG(
         """K8s（默认）：KubernetesPodOperator；单机 / docker-compose：BIOPULSE_TRAIN_EXECUTOR=local → BashOperator。
         两种方式执行的是同一个 CLI，最后一行 JSON 即 XCom。"""
         if EXECUTOR == "local":
-            return BashOperator(task_id=task_id, bash_command=" ".join([*CLI, *args]), do_xcom_push=True,
+            cmd = [os.environ.get("BIOPULSE_PYTHON", CLI[0]), *CLI[1:], *args]
+            return BashOperator(task_id=task_id, bash_command=" ".join(cmd), do_xcom_push=True,
                                 env={**os.environ,
                                      "ARTIFACT_ROOT": os.environ.get("ARTIFACT_ROOT", "/opt/airflow/runs")},
                                 retries=2, retry_delay=timedelta(minutes=1))
@@ -169,7 +185,7 @@ with DAG(
                                   retry_exponential_backoff=True, max_retry_delay=COMMON["max_retry_delay"])
         return KubernetesPodOperator(task_id=task_id, name=task_id.replace("_", "-"), cmds=CLI, arguments=args,
                                      labels={**LABELS, "biopulse.ai/workload": workload}, **COMMON,
-                                     **(GPU_TRAIN if gpu else CPU))
+                                     **RESTRICTED, **(GPU_TRAIN if gpu else CPU))
 
     gpu_flag = (["--gpu", "none"] if EXECUTOR == "local" else
                 ["--gpu", "arbiter"] if GPU_POOL.startswith("arbiter") else ["--gpu", "3090"])

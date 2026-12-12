@@ -1,14 +1,24 @@
-# 训练镜像（train_to_serve 的 KubernetesPodOperator 使用）：CUDA + PyTorch + timm + ONNX
+# 训练镜像（train_to_serve 各阶段使用）：PyTorch + ONNX + 平台代码 + 训练配置 + 预训练权重
 #   docker build -f deploy/docker/Dockerfile.trainer -t harbor.local/biopulse/trainer:0.1.0 .
-FROM pytorch/pytorch:2.3.1-cuda12.1-cudnn8-runtime
-RUN pip install --no-cache-dir "timm>=1.0" onnx "onnxruntime-gpu>=1.18" "mlflow-skinny>=2.12"
+# PyTorch 的 PyPI wheel 自带 CUDA 运行库，基础镜像只需 python-slim。
+ARG BASE=python:3.11-slim
+FROM ${BASE}
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ENV PIP_INDEX_URL=${PIP_INDEX_URL} PIP_NO_CACHE_DIR=1
+RUN pip install "torch==2.6.0" "torchvision==0.21.0" "timm>=1.0" "onnx>=1.16,<1.19" "onnxruntime>=1.18" "mlflow-skinny>=2.12,<3"
+# 训练 Pod 不联网：权重构建时放入 TORCH_HOME。先下载到 deploy/docker/assets/pretrained/（文件名保持官方名，含 sha256 前缀）
+ENV TORCH_HOME=/opt/torch
+COPY deploy/docker/assets/pretrained/ /opt/torch/hub/checkpoints/
 COPY packages/ /src/packages/
 COPY ml/ /src/ml/
+RUN pip install /src/packages/biopulse-core[postgres,s3] /src/packages/biopulse-chem-ops[chem] \
+      /src/packages/biopulse-tasks /src/ml && rm -rf /src
 COPY deploy/triton/ /src/deploy/triton/
 COPY tasks/ /etc/biopulse/tasks/
-RUN pip install --no-cache-dir /src/packages/biopulse-core[postgres,s3] /src/packages/biopulse-chem-ops[chem] \
-      /src/packages/biopulse-tasks /src/ml
-ENV TASKSPEC_DIR=/etc/biopulse/tasks PYTHONUNBUFFERED=1
+# TaskSpec 训练模板里的 configUri 是相对路径（configs/*.yaml），相对工作目录解析
+COPY configs/ /opt/biopulse/configs/
+WORKDIR /opt/biopulse
 RUN useradd --uid 1000 -m trainer
+ENV TASKSPEC_DIR=/etc/biopulse/tasks PYTHONUNBUFFERED=1 HOME=/tmp
 USER 1000
 ENTRYPOINT []

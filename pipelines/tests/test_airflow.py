@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import os
+import sys
 from pathlib import Path
 
 import httpx
@@ -113,3 +115,48 @@ def test_request_release_payload():
     with pytest.raises(T.TaskFailed):
         T.request_release(conf, "tj-1", {}, {"source_uri": "x"}, controller_url="http://rc", token="t",
                           client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(422))))
+
+
+def test_register_training_is_idempotent_and_versions_from_releases(tmp_path, monkeypatch):
+    """数据集 → 训练：任务命名空间 / 默认模板 / 版本号都由平台推导，重试不产生第二个任务。"""
+    from biopulse_core.schema import releases
+
+    monkeypatch.setenv("TASKSPEC_DIR", str(ROOT / "tasks"))
+    dsn = f"sqlite:///{tmp_path}/a.db"
+    db = make_engine(dsn, create_schema=True)
+    kw = dict(task="cifar10-classification", tenant="acme", dataset_version="c10-v1", pg_dsn=dsn)
+    first = T.register_training(**kw)
+    assert first["namespace"] == "bp-training-path" and first["config_uri"] == "configs/cifar10-resnet18.yaml"
+    assert first["semantic_version"] == "0.1.0" and (ROOT / first["config_uri"]).exists()
+    with db.begin() as conn:
+        for i, v in enumerate(("0.1.9", "0.1.10")):      # 按数值比较，不是字符串
+            conn.execute(insert(releases).values(
+                release_id=f"r{i}", task_name=kw["task"], task_type="image_classification", model=kw["task"],
+                semantic_version=v, training_run_id=f"t{i}", mlflow_run_id="m", dataset_version="d", git_sha="g",
+                source_uri="s", models=[], state="SUCCEEDED"))
+    again = T.register_training(**kw)
+    assert again["training_job_id"] == first["training_job_id"] and again["semantic_version"] == "0.1.11"
+    with db.connect() as conn:
+        assert len(conn.execute(select(training_jobs)).all()) == 1
+
+
+def test_call_runs_platform_code_in_separate_interpreter(tmp_path, monkeypatch):
+    """Airflow 环境不含 SQLAlchemy 2.x：DAG 必须能经子进程执行平台代码，且失败原因要带回来。"""
+    dsn = f"sqlite:///{tmp_path}/a.db"
+    make_engine(dsn, create_schema=True)
+    launcher = tmp_path / "py"                           # call() 会清掉 PYTHONPATH，测试环境由包装脚本补回
+    launcher.write_text(f"#!/bin/sh\nPYTHONPATH='{os.pathsep.join(sys.path)}' exec {sys.executable} \"$@\"\n")
+    launcher.chmod(0o755)
+    monkeypatch.setenv("BIOPULSE_PYTHON", str(launcher))
+    monkeypatch.setenv("TASKSPEC_DIR", str(ROOT / "tasks"))
+    out = T.call("register_training", task="cifar10-classification", tenant="acme", dataset_version="v1", pg_dsn=dsn)
+    assert out["training_job_id"].startswith("tj-")
+    with pytest.raises(T.TaskFailed, match="was not published"):
+        T.call("verify_task_dataset", task="cifar10-classification", version="nope", pg_dsn=dsn)
+
+
+def test_airflow_tasks_top_level_has_no_platform_imports():
+    tree = ast.parse((ROOT / "pipelines/src/biopulse_pipelines/airflow_tasks.py").read_text(encoding="utf-8"))
+    mods = {a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names}
+    mods |= {n.module for n in tree.body if isinstance(n, ast.ImportFrom)}
+    assert not {m for m in mods if m.split(".")[0] in ("sqlalchemy", "biopulse_core", "biopulse_tasks")}

@@ -122,7 +122,11 @@ services:
   airflow:
     profiles: ["pipelines"]
     build: {context: ., dockerfile: deploy/docker/Dockerfile.airflow}
-    command: ["standalone"]
+    command:
+      - sh
+      - -c
+      - airflow db migrate && (airflow users create -r Admin -u "$$AIRFLOW_USERNAME" -p "$$AIRFLOW_PASSWORD"
+        -f bp -l bp -e admin@localhost || true) && exec airflow standalone
     depends_on:
       postgres: {condition: service_healthy}
       minio-init: {condition: service_completed_successfully}
@@ -130,9 +134,9 @@ services:
       <<: *svc-env
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth
-      AIRFLOW_CONN_SPARK_DEFAULT: "spark://local?deploy-mode=client&spark_binary=spark-submit"
-      _AIRFLOW_WWW_USER_USERNAME: admin
-      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_PASSWORD:-admin}
+      AIRFLOW_CONN_SPARK_DEFAULT: '{"conn_type": "spark", "host": "local[*]"}'
+      AIRFLOW_USERNAME: admin
+      AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD:-admin}
       BIOPULSE_TRAIN_EXECUTOR: local
       ARTIFACT_ROOT: /opt/airflow/runs
       RELEASE_CONTROLLER_URL: http://release-controller:8090

@@ -18,6 +18,8 @@ spec:
     groupKey: slide_id
     leakageKeys: [patient_id]
     ratios: {train: 0.8, val: 0.1, test: 0.1}
+    # 原图只有 32×32：平台默认（短边 ≥ 48、清晰度 ≥ 80）会把全部样本隔离
+    build: {minSidePx: 32, minLaplacianVar: 0}
   runtime:
     backend: onnx
     precision: fp32          # 真实 ResNet18 导出为 FP32；在线预处理 dtype 跟随此字段

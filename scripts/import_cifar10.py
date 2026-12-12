@@ -68,6 +68,28 @@ def convert(parquet: Path, split: str, out: Path, limit_per_class: int = 0) -> l
     return rows
 
 
+def upload(rows: list[dict], name: str, workers: int = 16) -> str:
+    """原图与源清单写入 bronze 桶，返回清单 URI（build_dataset DAG 的 sources）。原图按内容寻址，可重复执行。"""
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+    from biopulse_core.config import Settings  # noqa: PLC0415
+    from biopulse_core.storage import content_key, make_object_store, sha256_bytes  # noqa: PLC0415
+
+    store = make_object_store(Settings.from_env("importer"))
+
+    def put(row: dict) -> dict:
+        data = Path(row["source_uri"]).read_bytes()
+        key = content_key(sha256_bytes(data), "", "raw")
+        if not store.exists("bronze", key):
+            store.put_bytes("bronze", key, data, content_type="image/png")
+        return {**row, "source_uri": store.uri("bronze", key)}
+
+    with ThreadPoolExecutor(workers) as ex:
+        out = list(ex.map(put, rows))
+    body = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in out).encode()
+    return store.put_bytes("bronze", f"manifests/{name}.jsonl", body)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--train", required=True, type=Path)
@@ -75,6 +97,7 @@ def main() -> int:
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--sources", type=Path, default=None)
     ap.add_argument("--limit-per-class", type=int, default=0, help="调试用：每类最多 N 张；0 = 全部")
+    ap.add_argument("--upload-as", default="", help="同时上传到对象存储：bronze/manifests/<名称>.jsonl")
     args = ap.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -85,7 +108,9 @@ def main() -> int:
     with open(sources, "w", encoding="utf-8") as f:
         for row in rows:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
-    print(json.dumps({"sources": str(sources), "images": len(rows), "classes": CLASSES}, ensure_ascii=False))
+    uri = upload(rows, args.upload_as) if args.upload_as else None
+    print(json.dumps({"sources": str(sources), "uri": uri, "images": len(rows), "classes": CLASSES},
+                     ensure_ascii=False))
     return 0
 
 

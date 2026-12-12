@@ -28,34 +28,30 @@ from biopulse_pipelines.dataset.engine import SPARK_CONF
 APP_ROOT = os.environ.get("BIOPULSE_APP_ROOT", "/opt/biopulse")
 SPARK_ENV = {k: os.environ.get(k, "") for k in (
     "PG_DSN", "OBJECT_STORE", "OBJECT_STORE_ROOT", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY", "MINIO_SECRET_KEY",
-    "TASKSPEC_DIR", "ICEBERG_CATALOG")}
+    "TASKSPEC_DIR", "ICEBERG_CATALOG", "S3_BUCKET_PREFIX", "INTERNAL_TOKEN", "GIT_SHA", "IMAGE_DIGEST")}
 
 spark_conf = dict(SPARK_CONF)
 if os.environ.get("BIOPULSE_SPARK_IMAGE"):
     spark_conf["spark.kubernetes.container.image"] = os.environ["BIOPULSE_SPARK_IMAGE"]
     spark_conf["spark.kubernetes.namespace"] = "bp-data"
+if os.environ.get("BIOPULSE_PYTHON"):      # 平台代码在独立 venv（见 airflow_tasks 说明）
+    spark_conf["spark.pyspark.python"] = spark_conf["spark.pyspark.driver.python"] = os.environ["BIOPULSE_PYTHON"]
+if os.environ.get("BIOPULSE_SPARK_DRIVER_MEMORY"):      # local[*]：executor 就在 driver 进程内
+    spark_conf["spark.driver.memory"] = os.environ["BIOPULSE_SPARK_DRIVER_MEMORY"]
 for k, v in SPARK_ENV.items():       # executor 端也需要对象存储 / TaskSpec 配置
     if v:
         spark_conf[f"spark.executorEnv.{k}"] = v
 
 
-def _task_type(task: str) -> str:
-    from biopulse_core.db import make_engine  # noqa: PLC0415
-    from biopulse_tasks.repo import TaskSpecRepository  # noqa: PLC0415
-
-    return TaskSpecRepository(make_engine(os.environ["PG_DSN"]), os.environ.get("TASKSPEC_DIR")).get(task) \
-        .task_type.value
-
-
 def verify(**ctx):
     p = ctx["params"]
-    return T.verify_dataset(_task_type(p["task"]), p["dataset_version"])
+    return T.call("verify_task_dataset", task=p["task"], version=p["dataset_version"])
 
 
 def train_conf(**ctx):
     p = ctx["params"]
-    return {"task": p["task"], "tenant": p["tenant"], "dataset_version": p["dataset_version"],
-            "config_uri": p["config_uri"], "auto_release": True}
+    return T.call("register_training", task=p["task"], tenant=p["tenant"], dataset_version=p["dataset_version"],
+                  config_uri=p["config_uri"] or None)
 
 
 with DAG(
@@ -100,7 +96,7 @@ with DAG(
     trigger_train = TriggerDagRunOperator(
         task_id="trigger_train_to_serve",
         trigger_dag_id="train_to_serve",
-        trigger_run_id="train-{{ params.dataset_version }}-{{ ts_nodash }}",
+        trigger_run_id="{{ ti.xcom_pull(task_ids='train_conf')['training_job_id'] }}",
         conf="{{ ti.xcom_pull(task_ids='train_conf') }}",
         reset_dag_run=False,
         wait_for_completion=False,

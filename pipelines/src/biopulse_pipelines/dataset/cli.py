@@ -39,20 +39,32 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--partitions", type=int, default=64)
     ap.add_argument("--dpi", type=int, default=300)
     ap.add_argument("--margin", type=float, default=0.02)
-    ap.add_argument("--min-laplacian-var", type=float, default=80.0)
-    ap.add_argument("--min-side-px", type=int, default=48)
-    ap.add_argument("--max-phash-hamming", type=int, default=6)
-    ap.add_argument("--min-per-split", type=int, default=1000)
-    ap.add_argument("--min-per-class", type=int, default=200)
+    ap.add_argument("--min-laplacian-var", type=float, default=None, help="缺省依次取 TaskSpec data.build、平台默认")
+    ap.add_argument("--min-side-px", type=int, default=None)
+    ap.add_argument("--max-phash-hamming", type=int, default=None)
+    ap.add_argument("--min-per-split", type=int, default=None)
+    ap.add_argument("--min-per-class", type=int, default=None)
     ap.add_argument("--shard-size", type=int, default=1000)
     ap.add_argument("--git-sha", default=os.environ.get("GIT_SHA", ""))
     ap.add_argument("--image-digest", default=os.environ.get("IMAGE_DIGEST", ""))
     return ap.parse_args(argv)
 
 
+BUILD_DEFAULTS = {"min_laplacian_var": 80.0, "min_side_px": 48, "max_phash_hamming": 6,
+                  "min_per_split": 1000, "min_per_class": 200}
+
+
+def build_params(args: argparse.Namespace, spec) -> dict:
+    """命令行 > TaskSpec data.build > 平台默认。Airflow 只传任务名，任务差异由 TaskSpec 承载。"""
+    task = spec.data.build.model_dump(exclude_none=True) if spec.data.build else {}
+    return {k: next(v for v in (getattr(args, k), task.get(k), d) if v is not None) for k, d in BUILD_DEFAULTS.items()}
+
+
 def run(args: argparse.Namespace, settings: Settings | None = None) -> tuple[int, dict]:
     settings = settings or Settings.from_env("dataset-builder")
     db = make_engine(settings.pg_dsn, create_schema=True)
+    specs = TaskSpecRepository(db, settings.taskspec_dir)
+    bp = build_params(args, specs.get(args.task))
     if args.engine == "spark":  # pragma: no cover - 真机验证
         from .engine import SparkEngine  # noqa: PLC0415
 
@@ -63,12 +75,12 @@ def run(args: argparse.Namespace, settings: Settings | None = None) -> tuple[int
     req = BuildRequest(
         task=args.task, version=args.version, source_manifest=args.sources, split_version=args.split_version,
         dpi=args.dpi, margin=args.margin,
-        filters=Filters(args.min_laplacian_var, args.min_side_px, args.max_phash_hamming),
-        thresholds={"min_per_split": args.min_per_split, "min_per_class": args.min_per_class},
+        filters=Filters(bp["min_laplacian_var"], bp["min_side_px"], bp["max_phash_hamming"]),
+        thresholds={k: bp[k] for k in ("min_per_split", "min_per_class")},
         shard_size=args.shard_size, git_sha=args.git_sha, image_digest=args.image_digest)
     try:
         result = build_dataset(req, engine=engine, settings=settings_dict(settings), catalog=DatasetCatalog(db),
-                               specs=TaskSpecRepository(db, settings.taskspec_dir))
+                               specs=specs)
     except DatasetExists as exc:
         return 2, {"passed": False, "error": "version_exists", "detail": str(exc)}
     finally:
