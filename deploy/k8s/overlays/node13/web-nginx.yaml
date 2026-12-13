@@ -25,7 +25,7 @@ data:
         proxy_buffering off;
       }
       # 签名覆盖 Host（含端口），必须原样透传；无有效签名的请求由对象存储拒绝
-      location ~ ^/bp-(uploads|silver-pages|silver-items|gold-predictions)/ {
+      location ~ ^/bp-(uploads|bronze|silver-pages|silver-items|gold-predictions)/ {
         proxy_pass http://minio.bp-data.svc.cluster.local:9000;
         proxy_set_header Host $http_host;
         proxy_request_buffering off;

@@ -119,7 +119,7 @@ export default function Review() {
       <Row gutter={24}>
         <Col span={10}>
           <Typography.Title level={5}>原图</Typography.Title>
-          {d.image_url ? <img src={d.image_url} style={{ maxWidth: "100%", border: "1px solid #eee" }} alt="source" />
+          {d.image_url ? <img src={d.image_url} style={{ minWidth: 256, maxWidth: "100%", border: "1px solid #eee" }} alt="原图" />
             : <Alert type="info" message="无原图（同步请求的原图在复核入队时异步落盘）" />}
           <Descriptions size="small" column={1} style={{ marginTop: 12 }}>
             <Descriptions.Item label="来源">{d.source}</Descriptions.Item>
