@@ -259,7 +259,9 @@ class WorkspaceRuntime:
             st = pod.get("status", {})
             cs = ((st.get("containerStatuses") or [{}])[0].get("state")) or {}
             if st.get("phase") in ("Succeeded", "Failed"):
-                if (cs.get("terminated") or {}).get("reason") == "OOMKilled":
+                end = cs.get("terminated") or {}
+                # 整个容器组一起被杀时只报 137；手动停止不会走到这里，Pod 已随 Job 删除
+                if end.get("reason") == "OOMKilled" or end.get("exitCode") == 137:
                     return "gone", "内存不足，进程被系统结束：请提交时多申请一些内存"
                 return "gone", st.get("message") or "Pod 异常退出"
             if cs.get("running"):

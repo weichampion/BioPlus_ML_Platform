@@ -116,6 +116,15 @@ def test_failures_are_explained(rig):
     assert got["status"] == "failed" and "quota" in got["reason"]
 
 
+def test_memory_kill_is_explained(rig):
+    api, cl, h, wid, *_ = rig
+    rid = submit(api, h, wid, gpumem_mb=0).json()["run_id"]
+    cl.pods = [{"metadata": {"labels": {}}, "status": {"phase": "Failed", "containerStatuses": [
+        {"state": {"terminated": {"reason": "Error", "exitCode": 137}}}]}}]
+    got = api.client.get(f"/v1/code-runs/{rid}", headers=h).json()
+    assert got["status"] == "failed" and "内存不足" in got["reason"]
+
+
 def test_cancel_delete_and_permissions(rig):
     api, cl, h, wid, code, tmp = rig
     rid = submit(api, h, wid).json()["run_id"]
