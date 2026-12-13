@@ -1,7 +1,7 @@
 // 单条复核（FR-WEB-02 键盘流：J/K 切换、A 接受、E 编辑、R 拒绝、Enter 保存）
 // AC-WEB-02：领取列表存 sessionStorage，刷新后状态不丢；提交带幂等键，断网重试不重复写
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Card, Col, Descriptions, Input, Row, Select, Space, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Col, Descriptions, Image, Input, Row, Select, Space, Tag, Typography, message } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
@@ -14,6 +14,19 @@ import { useTask } from "../hooks";
 export const QUEUE_KEY = "bp.review.queue";
 export const loadQueue = (): string[] => JSON.parse(sessionStorage.getItem(QUEUE_KEY) ?? "[]");
 export const saveQueue = (ids: string[]) => sessionStorage.setItem(QUEUE_KEY, JSON.stringify(ids));
+
+/** 小图最多放大到 128 像素（再大只会更糊），大图按栏宽显示、点开看原尺寸 */
+function SourceImage({ url }: { url: string }) {
+  const [size, setSize] = useState<[number, number] | null>(null);
+  const long = size ? Math.max(...size) : 0, small = long > 0 && long < 128;
+  return (
+    <>
+      <Image src={url} alt="原图" preview={!small} width={small ? Math.round(size![0] * 128 / long) : undefined} style={{ maxWidth: "100%", border: "1px solid #eee" }}
+        onLoad={(e) => setSize([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])} />
+      {size && <div><Typography.Text type="secondary">原始分辨率 {size[0]}×{size[1]}{small ? "，图片本身较小，放大也不会更清楚" : "，点击查看原尺寸"}</Typography.Text></div>}
+    </>
+  );
+}
 
 type Verdict = "accepted" | "corrected" | "rejected";
 
@@ -119,7 +132,7 @@ export default function Review() {
       <Row gutter={24}>
         <Col span={10}>
           <Typography.Title level={5}>原图</Typography.Title>
-          {d.image_url ? <img src={d.image_url} style={{ minWidth: 256, maxWidth: "100%", border: "1px solid #eee" }} alt="原图" />
+          {d.image_url ? <SourceImage key={itemId} url={d.image_url} />
             : <Alert type="info" message="无原图（同步请求的原图在复核入队时异步落盘）" />}
           <Descriptions size="small" column={1} style={{ marginTop: 12 }}>
             <Descriptions.Item label="来源">{d.source}</Descriptions.Item>
