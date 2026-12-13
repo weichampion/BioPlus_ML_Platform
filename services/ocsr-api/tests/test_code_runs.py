@@ -38,7 +38,8 @@ def rig(env, tmp_path, monkeypatch):  # noqa: F811
     (code / "train.py").write_text(
         "import json,os\nos.makedirs('out',exist_ok=True)\nopen('out/model.bin','w').write('m'*10)\n"
         "print({'loss': 2.0, 'epoch': 0.5})\nprint(json.dumps({'loss': 1.0, 'epoch': 1.0}))\n"
-        "print(json.dumps({'acc': 0.9}))\n")
+        "print(json.dumps({'acc': 0.9}))\nprint({'num_beams': 4, 'early': True})\n"
+        "print(' 50%|###   | 1/2 [00:01<00:01]\\x1b[A')\nprint('\\x1b[31m红\\x1b[0m')\n")
     yield api, cl, api.token(roles=["ml-engineer"], sub="lin"), wid, code, tmp_path
     srv.shutdown()
     srv.server_close()
@@ -80,7 +81,9 @@ def test_gpu_run_freezes_code_and_keeps_results(rig):
     assert got["metrics"]["loss"] == 1.0 and got["metrics"]["acc"] == 0.9
     assert [p["loss"] for p in got["points"] if "loss" in p] == [2.0, 1.0]                   # 试跑的不算
     assert [f["path"] for f in got["files"]] == ["out/model.bin"]
-    assert "试跑通过" in api.client.get(f"/v1/code-runs/{rid}/log", headers=h).json()["text"]
+    assert "num_beams" not in got["metrics"]
+    log = api.client.get(f"/v1/code-runs/{rid}/log", headers=h).json()["text"]
+    assert "试跑通过" in log and "\n红\n" in log and "50%" not in log and "\x1b" not in log
 
     url = api.client.post(f"/v1/code-runs/{rid}/download", headers=h, params={"path": "out/model.bin"}).json()["url"]
     assert api.client.get(url).content == b"m" * 10

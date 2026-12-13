@@ -22,7 +22,13 @@ def save(force=True, **kw):
     os.replace(f"{JOB}/status.json.tmp", f"{JOB}/status.json")
 
 
+ANSI, BAR = re.compile(r"\x1b(\[[0-9;?]*[A-Za-z]|\][^\x07]*\x07)"), re.compile(r"^.{0,60}?(\d+)%\|.*\| *[\d.]+[kMG]?/")
+
+
 def write(text):
+    clean = ANSI.sub("", text).rstrip()
+    if (not clean and text.strip()) or ((m := BAR.match(clean)) and m[1] != "100"): return   # 光标移动、没走完的进度条
+    text = clean
     if log.tell() < MAX_LOG: log.write(text.encode(errors="replace") + b"\n")
     elif not st.get("log_full"): st["log_full"] = True; log.write("【平台】日志超过 20 MB，后面的不再保存\n".encode())
     print(text, flush=True)
@@ -41,6 +47,8 @@ def metric(line):
             try: d = ast.literal_eval(m)
             except (ValueError, SyntaxError, MemoryError, RecursionError): continue
         if not isinstance(d, dict): continue
+        # 全是整数 / 开关的多半是打印出来的配置，不是指标；带 step / epoch 的除外
+        if not {"step", "epoch"} & set(d) and not any(isinstance(v, float) for v in d.values()): continue
         d = {k: float(v) for k, v in d.items() if isinstance(k, str) and len(k) < 60 and isinstance(v, (int, float))
              and not isinstance(v, bool) and math.isfinite(v)}
         if not set(d) - {"step", "epoch"}: continue

@@ -8,7 +8,7 @@ import { api } from "../api/client";
 import type { CodeRunDetail } from "../api/views";
 import { useAuth } from "../auth";
 import { ErrorBanner } from "../components/QuotaBanner";
-import { fmtBytes, fmtNum, isActive, isResult, runTime, SubmitRun } from "../components/runs";
+import { fmtBytes, fmtNum, isActive, isResult, runTime, SubmitRun, topMetrics } from "../components/runs";
 import { LineChart } from "../components/TrainingProgress";
 import { JobStatusTag, PageHeader } from "../components/ui";
 import { specText, workspaceError } from "../components/workspaces";
@@ -68,7 +68,7 @@ export default function RunDetail() {
 
   const active = isActive(r);
   const at = { queued: 1, starting: 1, preparing: 2, smoke: 3, running: 4 } as Record<string, number>;
-  const step = r.status === "succeeded" ? 5 : at[(active ? r.phase : r.failed_at) ?? ""] ?? (r.started_at ? 4 : 1);
+  const step = r.status === "succeeded" ? 6 : at[(active ? r.phase : r.failed_at) ?? ""] ?? (r.started_at ? 4 : 1);
   const xKey = ["step", "epoch"].find((k) => r.points.some((p) => p[k] != null));
   const series = (k: string) => r.points.map((p, i) => ({ x: xKey ? p[xKey] : i + 1, y: p[k] })).filter((p) => p.x != null && p.y != null);
   const keys = [...new Set(r.points.flatMap((p) => Object.keys(p)))].filter((k) => k !== "t" && isResult(k));
@@ -104,7 +104,7 @@ export default function RunDetail() {
         <Col xs={24} xl={8}>
           <Card title={active ? "最新指标" : "最终指标"} style={{ marginBottom: 16 }}>
             {!keys.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<>没有识别到指标<br />在代码里 print 一个字典即可，例如<br /><Typography.Text code>{'print({"step": 10, "loss": 0.5})'}</Typography.Text></>} />
-              : <Table size="small" pagination={false} rowKey="k" showHeader={false} dataSource={keys.map((k) => ({ k, v: last[k] }))}
+              : <Table size="small" pagination={false} rowKey="k" showHeader={false} dataSource={topMetrics(last, 100).map(([k, v]) => ({ k, v }))}
                 columns={[{ dataIndex: "k" }, { dataIndex: "v", align: "right", render: (v: number) => <b>{fmtNum(v)}</b> }]} />}
           </Card>
           <Card title="结果文件" style={{ marginBottom: 16 }}>
