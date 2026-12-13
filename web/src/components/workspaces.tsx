@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { Button, InputNumber, Modal, Space, Tag, Tooltip, Typography, message } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { Workspace, WorkspaceKind } from "../api/views";
@@ -37,6 +37,7 @@ export const GpuInput = (p: { value?: number; onChange?: (v: number | null) => v
 /** embedded：已经在这个环境的页面里，不再显示“打开” */
 export function WorkspaceActions({ ws, embedded }: { ws: Workspace; embedded?: boolean }) {
   const nav = useNavigate();
+  const inList = useLocation().pathname === "/workspaces";
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [gpuGb, setGpuGb] = useState<number | null>(null);       // 非空 = 正在选显存
@@ -48,6 +49,7 @@ export function WorkspaceActions({ ws, embedded }: { ws: Workspace; embedded?: b
       else await api.POST("/v1/workspaces/{workspace_id}/stop", { params });
       setGpuGb(null);
       await qc.invalidateQueries({ queryKey: ["workspaces"] });
+      if (inList && path.endsWith("/start")) nav(`/workspaces/${ws.workspace_id}`);      // 启动后留在平台内，准备好就能写代码
     } catch (e) { message.error(workspaceError(e), 8); } finally { setBusy(false); }
   }
   const idle = ws.state === "stopped" || ws.state === "failed";

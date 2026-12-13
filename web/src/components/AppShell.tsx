@@ -13,6 +13,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { authStore, useAuth, type Claims } from "../auth";
+import { UpdateNotice } from "./UpdateNotice";
 import { canReview, canTrain, isOperator } from "../roles";
 
 interface NavItem { key: string; label: string; icon: JSX.Element; show?: (c: Claims | null) => boolean; badge?: "approvals" }
@@ -156,6 +157,7 @@ function Shell({ variant, groups }: { variant: Variant; groups: NavGroup[] }) {
               </Dropdown>
             </Space>
           </Layout.Header>
+          <UpdateNotice />
           <Layout.Content style={{ padding: 24, maxWidth: 1600, width: "100%", margin: "0 auto" }}><Outlet /></Layout.Content>
         </Layout>
       </Layout>
