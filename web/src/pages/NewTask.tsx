@@ -11,7 +11,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, idempotencyKey, rawFetch } from "../api/client";
 import { describeError } from "../api/errors";
-import type { InferResponse, Priority, TaskInfo, TrainingTemplate } from "../api/views";
+import { isServing, type InferResponse, type Priority, type TaskInfo, type TrainingTemplate } from "../api/views";
 import { useAuth } from "../auth";
 import { ErrorBanner } from "../components/QuotaBanner";
 import { PageWithBoxes, ResultList } from "../components/Results";
@@ -194,7 +194,7 @@ export default function NewTask() {
                 <Row gutter={[12, 12]}>
                   {(tasks.data ?? []).map((t) => {
                     const m = models.data?.find((x) => x.task === t.name);
-                    const offline = effectiveKind === "infer" && !m?.stable;
+                    const offline = effectiveKind === "infer" && !isServing(m);
                     const noTpl = effectiveKind === "train" && templatesOf(t).length === 0;
                     return (
                       <Col xs={24} md={12} lg={8} key={t.name}>
@@ -202,7 +202,7 @@ export default function NewTask() {
                           <Space style={{ width: "100%", justifyContent: "space-between" }} align="start">
                             <b>{taskTypeLabel(t.task_type)}</b>
                             {m?.canary ? <Tag color="orange">灰度 {m.canary.semantic_version}</Tag>
-                              : m?.stable ? <Tag color="green">线上 {m.stable.semantic_version}</Tag> : <Tag>未上线</Tag>}
+                              : m?.stable ? <Tag color="green">线上 {m.stable.semantic_version}</Tag> : m?.external ? <Tag color="blue">外部引擎 {m.external}</Tag> : <Tag>未上线</Tag>}
                           </Space>
                           <div style={{ color: "#5b6472", fontSize: 12, marginTop: 2 }}>{t.name} · v{t.version}</div>
                           <div style={{ color: "#5b6472", marginTop: 6, fontSize: 13 }}>
@@ -220,7 +220,7 @@ export default function NewTask() {
             <Card title="3 · 配置">
               {!spec ? <Empty description="先选择一个能力" /> : effectiveKind === "infer" ? (
                 <Space direction="vertical" size={16} style={{ width: "100%" }}>
-                  <Upload.Dragger multiple={false} showUploadList={false} accept="image/*,.pdf" disabled={busy || !route?.stable}
+                  <Upload.Dragger multiple={false} showUploadList={false} accept="image/*,.pdf" disabled={busy || !isServing(route)}
                     beforeUpload={(f) => { infer(f); return false; }}>
                     <p className="ant-upload-drag-icon"><InboxOutlined /></p>
                     <p>拖入或点击选择图片 / PDF（单图 ≤ 20MB，PDF ≤ 200MB）</p>
@@ -229,7 +229,7 @@ export default function NewTask() {
                   {busy && <div style={{ textAlign: "center" }}><Spin tip="处理中…"><div style={{ height: 32 }} /></Spin></div>}
                   <Row gutter={16}>
                     <Col xs={24} md={8}><Descriptions size="small" column={1} items={[{ key: "m", label: "模型",
-                      children: route?.stable ? `线上 ${route.stable.semantic_version}${route.canary ? `（${route.canary_weight}% 流量走灰度 ${route.canary.semantic_version}）` : ""}` : "未上线" }]} /></Col>
+                      children: route?.stable ? `线上 ${route.stable.semantic_version}${route.canary ? `（${route.canary_weight}% 流量走灰度 ${route.canary.semantic_version}）` : ""}` : route?.external ? `外部引擎 ${route.external}` : "未上线" }]} /></Col>
                     <Col xs={24} md={8}><Descriptions size="small" column={1} items={[{ key: "t", label: "低于此置信度进入复核",
                       children: spec.spec?.review?.confidenceThreshold ?? "—" }]} /></Col>
                     <Col xs={24} md={8}>

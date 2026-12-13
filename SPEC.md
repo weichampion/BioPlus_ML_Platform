@@ -1900,6 +1900,7 @@ DDL 示例：`reference/release/schema.sql`。核心表：
 | C-28 | **复核结果回流数据集**：`POST /v1/datasets` 增加 `include_feedback`，把本租户该任务最新结论为接受 / 修正的样本导出为 `bronze/manifests/feedback/{tenant}/{task}/{version}.jsonl`（不含复核人身份），与原始清单一起构建（`sources` 支持逗号分隔多份清单）。同一内容（同 `item_id`）的多条记录合并为一条：人工标签优先，来源与泄漏键沿用原记录；此前内容完全相同的文档会被近重复去重同时剔除，现保留一份。样本元数据记录 `label_source`、`review_item_id`。 |
 | C-29 | **训练过程指标**：`training_runs.progress` 的曲线点增加 `lr` / `grad_norm` / `img_s`（训练吞吐，不含验证）/ `data_wait_pct`（等待数据占比）/ `gpu_mem_mb`（PyTorch 分配峰值）；新增 `progress.info`：参数量、MACs、输入尺寸、优化器、损失、精度等静态信息。均为可选字段，recipe 未提供时消费方 MUST 容忍缺失。 |
 | C-30 | **在线模型全部使用 GPU**：node13 的 `ocsr-api`（`ORT_PROVIDERS=cuda`，`ORT_GPU_MEM_MB` 限制每会话显存）与 `decimer-ocsr`（`DECIMER_GPU_MEM_MB`）常驻 GPU 并申请 HAMi `gpumem`。指定 GPU 时若不可用 MUST 启动失败，不得静默退回 CPU。 |
+| C-31 | **外部引擎可见**：`GET /v1/models` 与控制台总览的每个能力增加 `external`（无自研发布、由外部引擎应答时为引擎名，否则 `null`），与请求路由共用同一判断；Web 据此开放试用 / 推理并标注“外部引擎”，MUST NOT 伪装成线上版本。 |
 
 ---
 

@@ -50,6 +50,21 @@ def test_external_engine_is_labelled_and_real_confidence_passes_through(api):
     assert r.json()["results"][0]["confidence"] == pytest.approx(0.71, abs=1e-3)
 
 
+def test_models_view_reports_external_engine_until_a_release_exists(api):
+    """页面据此判断能力可用：外部引擎应答时不能显示"未上线"，也不能伪装成发布版本。"""
+    _use_engine(api, MockBackend())
+    h = api.token(roles=["admin"])
+
+    def row(path, key):
+        return next(m for m in api.client.get(path, headers=h).json()[key] if m["task"] == "ocsr")
+
+    for path, key in (("/v1/models", "models"), ("/v1/admin/overview", "services")):
+        assert row(path, key)["external"] == "decimer-v2" and row(path, key)["stable"] is None
+    RouteWriter(api.state.redis).init_stable("ocsr", _release(2026121201))
+    api.state.routes.refresh("ocsr")
+    assert row("/v1/models", "models")["external"] is None and row("/v1/models", "models")["stable"]
+
+
 def test_released_model_takes_over_from_external_engine(api):
     """自研模型发布后不得再由 DECIMER 冒名应答。"""
     def boom(_r):

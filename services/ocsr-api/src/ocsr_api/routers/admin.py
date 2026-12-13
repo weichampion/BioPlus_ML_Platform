@@ -46,6 +46,7 @@ def models(p: Principal = Depends(principal), st: AppState = Depends(get_state))
         out.append({"task": spec.name, "task_type": spec.task_type.value, "model": spec.model_key,
                     "task_spec_version": version, "runtime": spec.runtime.runtime_kind(),
                     "stable": _ref_view(cfg.stable) if cfg else None, "canary": _ref_view(cfg.canary) if cfg else None,
+                    "external": st.orchestrator.external_engine(spec, cfg),
                     "canary_weight": cfg.canary_weight if cfg else 0, "generation": cfg.generation if cfg else None})
     return {"models": out}
 

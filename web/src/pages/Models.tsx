@@ -6,7 +6,7 @@ import { InboxOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, idempotencyKey, rawFetch } from "../api/client";
-import type { InferResponse, ModelVersion, ModelVersions } from "../api/views";
+import { isServing, type InferResponse, type ModelVersion, type ModelVersions } from "../api/views";
 import { useAuth } from "../auth";
 import { ErrorBanner } from "../components/QuotaBanner";
 import { ResultList } from "../components/Results";
@@ -72,7 +72,7 @@ export default function Models() {
       <PageHeader title={spec ? taskTypeLabel(spec.task_type) : "模型库"} subtitle={task ? `${task}${spec ? ` · 能力定义 v${spec.version}` : ""}` : undefined}
         extra={task && <>
           {ml && <Link to={`/new?kind=train&task=${task}`}><Button>训练新版本</Button></Link>}
-          <Link to={`/new?kind=infer&task=${task}`}><Button type="primary" disabled={!route?.stable}>用线上模型推理</Button></Link>
+          <Link to={`/new?kind=infer&task=${task}`}><Button type="primary" disabled={!isServing(route)}>用线上模型推理</Button></Link>
         </>} />
       <Row gutter={[16, 16]}>
         <Col xs={24} lg={5}>
@@ -86,7 +86,7 @@ export default function Models() {
                   <Space direction="vertical" size={0}>
                     <Typography.Text strong={on}>{taskTypeLabel(t.task_type)}</Typography.Text>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {m?.canary ? `灰度 ${m.canary.semantic_version}` : m?.stable ? `线上 ${m.stable.semantic_version}` : "未上线"} · {t.name}
+                      {m?.canary ? `灰度 ${m.canary.semantic_version}` : m?.stable ? `线上 ${m.stable.semantic_version}` : m?.external ? `外部引擎 ${m.external}` : "未上线"} · {t.name}
                     </Typography.Text>
                   </Space>
                 </List.Item>
@@ -115,6 +115,8 @@ export default function Models() {
               </Card>
             ) : route?.stable ? (
               <Alert type="success" showIcon message={`线上版本 ${route.stable.semantic_version}`} description="当前没有进行中的灰度发布。训练新版本并开启自动发布后，会先经过门禁再逐步放量。" />
+            ) : route?.external ? (
+              <Alert type="success" showIcon message={`由外部引擎 ${route.external} 提供服务`} description="可以直接试用和推理。平台训练并发布自己的版本后，会自动改用自研版本。" />
             ) : task && <Alert type="info" showIcon message="这个能力还没有上线的模型" description={ml ? "先构建数据集并训练一个版本，通过门禁后会自动灰度发布。" : "等 ML 工程师训练并发布后即可使用。"} />}
 
             <Row gutter={[16, 16]}>
@@ -137,7 +139,7 @@ export default function Models() {
                   门禁：{v.data.gates.join("；")} · SLO：P99 ≤ {v.data.slo.p99Ms} ms</Typography.Paragraph>}
               </Col>
               <Col xs={24} xl={8}>
-                {task && spec && route?.stable ? <TryIt task={task} renderer={spec.ui.renderer} />
+                {task && spec && isServing(route) ? <TryIt key={task} task={task} renderer={spec.ui.renderer} />
                   : <Card title="在线试用"><Typography.Text type="secondary">模型上线后可在这里试用</Typography.Text></Card>}
               </Col>
             </Row>

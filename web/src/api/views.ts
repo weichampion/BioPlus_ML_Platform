@@ -160,7 +160,10 @@ export interface DatasetRow {
 export interface RouteRef { release_id: string; semantic_version: string; runtime?: string }
 export interface ModelRoute {
   task: string; task_type: string; model: string; runtime: string; canary_weight: number; stable: RouteRef | null; canary: RouteRef | null;
+  external?: string | null;   // 无自研发布时由外部引擎应答（如 decimer-v2）
 }
+/** 能力当前能否推理：有线上版本，或由外部引擎应答。 */
+export const isServing = (m?: { stable: unknown; external?: string | null }) => !!(m?.stable || m?.external);
 export interface ModelVersion {
   release_id: string; semantic_version: string; state: string; canary_weight: number; dataset_version: string; runtime: string;
   created_at: string; requested_by: string | null; training_run_id: string; training_job_id: string | null;
@@ -176,7 +179,7 @@ export interface Slo {
   models: { model: string; requests: number | null; rps: number | null; p99_ms: number | null; error_rate: number | null }[];
 }
 export interface ServiceRow {
-  task: string; task_type: string; model: string; stable: string | null; canary: string | null; canary_weight: number;
+  task: string; task_type: string; model: string; stable: string | null; canary: string | null; canary_weight: number; external?: string | null;
   slo: { p99_ms: number; min_rps: number }; rps: number | null; requests: number | null; p99_ms: number | null; error_rate: number | null;
 }
 export interface PlatformAlert { level: "critical" | "warning" | "info"; kind: string; message: string; hint?: string }

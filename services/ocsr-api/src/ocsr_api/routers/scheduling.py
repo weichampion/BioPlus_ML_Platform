@@ -335,6 +335,7 @@ def overview(p: Principal = Depends(principal), st: AppState = Depends(get_state
         services.append({
             "task": spec.name, "task_type": spec.task_type.value, "model": spec.model_key,
             "stable": cfg.stable.semantic_version if cfg and cfg.stable else None,
+            "external": st.orchestrator.external_engine(spec, cfg),
             "canary": cfg.canary.semantic_version if cfg and cfg.canary else None,
             "canary_weight": cfg.canary_weight if cfg else 0,
             "slo": {"p99_ms": spec.slo.p99_ms, "min_rps": spec.slo.min_rps},

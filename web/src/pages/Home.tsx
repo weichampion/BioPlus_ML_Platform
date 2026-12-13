@@ -84,7 +84,7 @@ export default function Home() {
                 <List.Item.Meta title={<Link to={`/models?task=${m.task}`}>{label(m.task)}</Link>}
                   description={<Typography.Text type="secondary" style={{ fontSize: 12 }}>{m.task}</Typography.Text>} />
                 <Space direction="vertical" size={2} align="end">
-                  {m.stable ? <Tag color="green">线上 {m.stable.semantic_version}</Tag> : <Tag>未上线</Tag>}
+                  {m.stable ? <Tag color="green">线上 {m.stable.semantic_version}</Tag> : m.external ? <Tag color="blue">外部引擎 {m.external}</Tag> : <Tag>未上线</Tag>}
                   {m.canary && <Tag color="orange">灰度 {m.canary.semantic_version} · {m.canary_weight}%</Tag>}
                 </Space>
               </List.Item>

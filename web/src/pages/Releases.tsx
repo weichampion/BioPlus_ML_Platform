@@ -117,7 +117,7 @@ export default function Releases() {
         <Table rowKey="model" size="small" pagination={false} dataSource={models.data ?? []} columns={[
           { title: "任务", dataIndex: "task" },
           { title: "运行时", dataIndex: "runtime", render: (r: string) => <Tag>{r.toUpperCase()}</Tag> },
-          { title: "stable", render: (_: unknown, m: ModelRoute) => m.stable ? `${m.stable.semantic_version}（${m.stable.release_id}）` : "-" },
+          { title: "stable", render: (_: unknown, m: ModelRoute) => m.stable ? `${m.stable.semantic_version}（${m.stable.release_id}）` : m.external ? `外部引擎 ${m.external}` : "-" },
           { title: "canary", render: (_: unknown, m: ModelRoute) => m.canary ? <a onClick={() => setOpen(m.canary!.release_id)}>{m.canary.semantic_version}</a> : "-" },
           { title: "权重", dataIndex: "canary_weight", render: (w: number) => `${w}%` },
         ]} />

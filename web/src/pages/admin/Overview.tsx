@@ -3,7 +3,7 @@ import { Alert, Button, Card, Col, Empty, List, Progress, Row, Space, Table, Tag
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
-import type { Overview as O, PlatformAlert, Resources, ServiceRow } from "../../api/views";
+import { isServing, type Overview as O, type PlatformAlert, type Resources, type ServiceRow } from "../../api/views";
 import { fmtWait, PageHeader, SegmentBar, StatCard } from "../../components/ui";
 import { ClusterPanel } from "../../components/ClusterPanel";
 import { taskTypeLabel } from "../../roles";
@@ -38,7 +38,7 @@ export default function Overview() {
           footer={<span style={{ color: ok(errGood) }}>{errGood == null ? "暂无数据" : errGood ? "达标" : "超标"} · 目标 ≤ {pct(slo?.targets.error_rate, 1)}</span>} /></Col>
         <Col xs={12} lg={6}><StatCard title={slo?.rps != null ? "吞吐" : "累计请求"} loading={ov.isLoading}
           value={slo?.rps != null ? slo.rps : (slo?.requests ?? "—")} suffix={slo?.rps != null ? "次/秒" : "次"}
-          footer={`${ov.data?.services.filter((x) => x.stable).length ?? 0} 个在线模型`} /></Col>
+          footer={`${ov.data?.services.filter(isServing).length ?? 0} 个在线模型`} /></Col>
         <Col xs={12} lg={6}><StatCard title="批处理槽位" loading={res.isLoading} value={s ? `${s.running} / ${s.capacity}` : "—"}
           color={s && s.running >= s.capacity ? "#b42318" : "#2f54eb"}
           footer={s ? `排队 ${s.queued} 个 · 最久等待 ${fmtWait(s.oldest_wait_s)}` : ""} /></Col>
@@ -102,7 +102,7 @@ export default function Overview() {
             <Table<ServiceRow> rowKey="task" size="middle" loading={ov.isLoading} dataSource={ov.data?.services ?? []} pagination={false} scroll={{ x: 640 }} columns={[
               { title: "能力", render: (_: unknown, r) => <Space direction="vertical" size={0}>{taskTypeLabel(r.task_type)}
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>{r.task}</Typography.Text></Space> },
-              { title: "版本", render: (_: unknown, r) => r.stable ? <Space size={4} wrap>{r.stable}{r.canary && <Tag color="orange">+ {r.canary} · {r.canary_weight}%</Tag>}</Space> : <Tag>未上线</Tag> },
+              { title: "版本", render: (_: unknown, r) => r.stable ? <Space size={4} wrap>{r.stable}{r.canary && <Tag color="orange">+ {r.canary} · {r.canary_weight}%</Tag>}</Space> : r.external ? <Tag color="blue">外部引擎 {r.external}</Tag> : <Tag>未上线</Tag> },
               { title: slo?.rps != null ? "请求/秒" : "请求数", render: (_: unknown, r) => r.rps ?? r.requests ?? "—" },
               { title: "P99", render: (_: unknown, r) => r.p99_ms == null ? "—" : (
                 <Tooltip title={`SLO ≤ ${r.slo.p99_ms} ms`}><span style={{ color: r.p99_ms > r.slo.p99_ms ? "#b42318" : undefined }}>{Math.round(r.p99_ms)} ms</span></Tooltip>) },

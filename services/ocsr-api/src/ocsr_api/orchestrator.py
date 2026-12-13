@@ -191,10 +191,14 @@ class Orchestrator:
     def breaker_for(self, model_key: str) -> CircuitBreaker:
         return self._breakers.setdefault(model_key, CircuitBreaker())
 
+    def external_engine(self, spec, cfg) -> str | None:
+        """该能力当前由哪个外部引擎应答；有自研发布（cfg）时为 None。请求路由与 /v1/models 共用同一判断。"""
+        return None if cfg is not None else self.external_engines.get(spec.task_type.value)
+
     def resolve_route(self, spec):
         cfg = self.routes.get(spec.model_key)
         if cfg is None:
-            engine = self.external_engines.get(spec.task_type.value)
+            engine = self.external_engine(spec, cfg)
             if engine:
                 return external_route(spec, engine)
             if self.mock:
