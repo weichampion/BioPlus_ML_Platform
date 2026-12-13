@@ -22,7 +22,7 @@ function SourceImage({ url }: { url: string }) {
   return (
     <>
       <Image src={url} alt="原图" preview={!small} width={small ? Math.round(size![0] * 128 / long) : undefined} style={{ maxWidth: "100%", border: "1px solid #eee" }}
-        onLoad={(e) => setSize([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])} />
+        onLoad={(e) => { const i = e.target as HTMLImageElement; setSize([i.naturalWidth, i.naturalHeight]); }} />{/* antd 把事件挂在外层容器上，要取 target */}
       {size && <div><Typography.Text type="secondary">原始分辨率 {size[0]}×{size[1]}{small ? "，图片本身较小，放大也不会更清楚" : "，点击查看原尺寸"}</Typography.Text></div>}
     </>
   );
