@@ -62,3 +62,19 @@ def test_curve_is_bounded_and_keeps_validation_points(tmp_path):
         p.log_metrics({"train_loss": 1.0, **({"val_top1": 0.5} if s % 500 == 0 else {})}, step=s)
     assert len(p.state["curve"]) <= MAX_POINTS + 1
     assert sum("val_top1" in c for c in p.state["curve"]) == 6
+
+
+def test_training_metrics_and_model_info_are_stored(tmp_path):
+    """C-29：学习率等过程指标进入曲线且不丢精度；模型信息续训后仍在。"""
+    db = _db(tmp_path)
+    p = _reporter(db)
+    p.set_info(params=11181642, macs=37_000_000)
+    p.log_metrics({"train_loss": 1.0, "lr": 1.23456e-6, "img_s": 900.5, "other": 1.0}, step=0)
+    p.on_step(1, 10)
+    got = _read(db)
+    assert got["info"]["params"] == 11181642
+    assert got["curve"] == [{"step": 1, "train_loss": 1.0, "lr": 1.23456e-6, "img_s": 900.5}]
+    for s in range(1, 3000):
+        p.log_metrics({"train_loss": 1.0, "lr": 1e-4}, step=s)
+    assert len(p.state["curve"]) <= MAX_POINTS + 1
+    assert _reporter(db).state["info"]["params"] == 11181642

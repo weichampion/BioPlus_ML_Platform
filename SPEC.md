@@ -1898,6 +1898,7 @@ DDL 示例：`reference/release/schema.sql`。核心表：
 | C-26 | **数据 → 训练 → 上线闭环与外部引擎**：(1) 外部 OCSR 引擎：无自研发布时路由到 `OCSR_DECIMER_URL`，响应版本如实标为引擎名，已发布模型优先；引擎按 `X-Timeout-Ms` 准入，容量不足返回 429 且不计入熔断；熔断按模型隔离；`BATCH_DEADLINE_S` 为批处理独立时限；新路由生效前先预热模型。(2) `TaskSpec.data.build`（`minLaplacianVar/minSidePx/maxPhashHamming/minPerSplit/minPerClass`）承载任务级清洗参数，优先级：命令行 > TaskSpec > 平台默认。(3) `build_dataset(train_after)` 以数据集版本幂等登记 `training_jobs`，再以其 ID 触发 `train_to_serve`；训练只读取目录中已发布且 manifest / 分片哈希校验通过的版本。(4) 续训 MUST 恢复优化器、学习率调度、损失缩放与样本顺序，结果与未中断一致；请求预训练权重但不可用时 MUST 失败，不得静默从零训练。(5) `training_runs.progress`（JSON）：模型名、步数、剩余时间、曲线、续训记录，最多每 5 秒写一次，写失败不影响训练。(6) Airflow 镜像内平台代码使用独立 venv（`BIOPULSE_PYTHON`），因 Airflow 2.x 锁定 SQLAlchemy 1.4。 |
 | C-27 | **灰度判定收紧**：(1) canary 模型未就绪须连续 `guardrail_windows`（默认 3）个窗口才自动回滚，期间不升权重；单次探测失败（推理服务滚动更新）不再误杀灰度。(2) 未配置 `PROM_URL` 时没有 SLI，控制器 MUST 停在当前权重，只接受人工调权重 / 转正 / 回滚。 |
 | C-28 | **复核结果回流数据集**：`POST /v1/datasets` 增加 `include_feedback`，把本租户该任务最新结论为接受 / 修正的样本导出为 `bronze/manifests/feedback/{tenant}/{task}/{version}.jsonl`（不含复核人身份），与原始清单一起构建（`sources` 支持逗号分隔多份清单）。同一内容（同 `item_id`）的多条记录合并为一条：人工标签优先，来源与泄漏键沿用原记录；此前内容完全相同的文档会被近重复去重同时剔除，现保留一份。样本元数据记录 `label_source`、`review_item_id`。 |
+| C-29 | **训练过程指标**：`training_runs.progress` 的曲线点增加 `lr` / `grad_norm` / `img_s`（训练吞吐，不含验证）/ `data_wait_pct`（等待数据占比）/ `gpu_mem_mb`（PyTorch 分配峰值）；新增 `progress.info`：参数量、MACs、输入尺寸、优化器、损失、精度等静态信息。均为可选字段，recipe 未提供时消费方 MUST 容忍缺失。 |
 
 ---
 

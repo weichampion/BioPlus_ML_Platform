@@ -77,6 +77,32 @@ def _build_model(num_classes: int, *, pretrained: bool, device: torch.device) ->
     return model.to(device)
 
 
+@torch.no_grad()
+def model_complexity(model: nn.Module, input_shape: tuple[int, ...], device: torch.device) -> dict:
+    """参数量与单张图的乘加次数（MACs，只计卷积与全连接，与常见论文口径一致）。"""
+    macs, hooks = 0, []
+
+    def count(m, _inp, out) -> None:
+        nonlocal macs
+        if isinstance(m, nn.Conv2d):
+            macs += m.weight[0].numel() * out.shape[1] * out.shape[2] * out.shape[3]
+        else:
+            macs += m.in_features * m.out_features
+
+    was_training = model.training
+    model.eval()                                         # 不更新 BN 统计量，不影响训练结果
+    try:
+        hooks = [m.register_forward_hook(count) for m in model.modules() if isinstance(m, (nn.Conv2d, nn.Linear))]
+        model(torch.zeros(1, *input_shape, device=device))
+    finally:
+        for h in hooks:
+            h.remove()
+        model.train(was_training)
+    params = sum(p.numel() for p in model.parameters())
+    return {"params": params, "trainable_params": sum(p.numel() for p in model.parameters() if p.requires_grad),
+            "macs": int(macs), "size_mb": round(params * 4 / 2**20, 1)}
+
+
 class _ExportModel(nn.Module):
     def __init__(self, model: nn.Module, temperature: float) -> None:
         super().__init__()
@@ -163,11 +189,22 @@ class ResNet18Recipe:
                 sampler.epoch, sampler.start = sampler.epoch + 1, 0
 
         stream, resumed_at = None, 0
+        sample_shape = tuple(train_ds[0][0].shape)
+        if hasattr(ctx.tracker, "set_info"):
+            ctx.tracker.set_info(**model_complexity(model, sample_shape, device), input=list(sample_shape),
+                                 classes=len(classes), train_n=len(train_ds), val_n=len(val_ds),
+                                 optimizer="AdamW", lr_schedule="余弦退火", loss="交叉熵（标签平滑 0.1）",
+                                 precision="混合精度 FP16" if device.type == "cuda" else "FP32", grad_clip=5.0)
+        log_every = max(1, total // 100)
+        seen, waited, window = 0, 0.0, time.perf_counter()       # 吞吐统计窗口（不含验证耗时）
         model.train()
         for step in ctx.runner.steps(total):
             if stream is None:                           # 首次进入时 checkpoint 才已加载，从实际起点取数据
                 stream, resumed_at = batch_stream(step), step
+            t_data = time.perf_counter()
             x, y = next(stream)
+            waited += time.perf_counter() - t_data
+            seen += len(x)
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=device.type == "cuda"):
@@ -175,17 +212,26 @@ class ResNet18Recipe:
                 loss = loss_fn(logits, y)
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+            lr = optimizer.param_groups[0]["lr"]
+            grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             scaler.step(optimizer)
             scaler.update()
             scheduler.step()
-            if (step + 1) % max(1, total // 100) == 0:
-                ctx.tracker.log_metrics({"train_loss": float(loss.detach())}, step=step)
+            if (step + 1) % log_every == 0:
+                point = {"train_loss": float(loss.detach()), "lr": lr, "grad_norm": float(grad_norm)}
+                elapsed = max(time.perf_counter() - window, 1e-6)      # float(loss) 已等待 GPU 完成
+                point |= {"img_s": seen / elapsed, "data_wait_pct": 100 * waited / elapsed}
+                if device.type == "cuda":
+                    point["gpu_mem_mb"] = torch.cuda.max_memory_allocated() / 2**20
+                # 混合精度偶发溢出时梯度为 inf（该步会被跳过），不是合法 JSON，不记录
+                ctx.tracker.log_metrics({k: v for k, v in point.items() if np.isfinite(v)}, step=step)
+                seen, waited, window = 0, 0.0, time.perf_counter()
             if (step + 1) % steps_per_epoch == 0 or step == total - 1:
                 metrics = self._validate(model, val_loader, device, classes)
                 ctx.tracker.log_metrics({"train_loss": float(loss.detach().cpu())}, step=step)
                 ctx.tracker.log_metrics({f"val_{k}": v for k, v in metrics.items()}, step=step)
                 model.train()                            # _validate 切到了 eval；不切回则后续 epoch 的 BN 被冻结
+                seen, waited, window = 0, 0.0, time.perf_counter()
 
         # 温度校准：在 val 上最小化 NLL
         logits, labels = self._logits(model, val_loader, device)

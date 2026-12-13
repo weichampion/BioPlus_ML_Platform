@@ -15,6 +15,8 @@ from sqlalchemy import select, update
 
 log = logging.getLogger(__name__)
 MAX_POINTS = 400
+# 进入曲线的训练过程指标；val_* 另外按前缀放行
+TRAIN_KEYS = frozenset({"train_loss", "lr", "grad_norm", "img_s", "data_wait_pct", "gpu_mem_mb"})
 
 
 class ProgressReporter:
@@ -33,7 +35,7 @@ class ProgressReporter:
                 prev = conn.execute(select(training_runs.c.progress).where(
                     training_runs.c.training_run_id == run_id)).scalar()
             if prev:
-                self.state.update({k: prev[k] for k in ("step", "total", "resumes", "curve") if k in prev})
+                self.state.update({k: prev[k] for k in ("step", "total", "resumes", "curve", "info") if k in prev})
         except Exception:  # noqa: BLE001
             log.warning("load progress failed", exc_info=True)
 
@@ -68,8 +70,8 @@ class ProgressReporter:
         self.tracker.log_metrics(metrics, step=step)
         if step is None:
             return
-        point = {k: round(float(v), 5) for k, v in metrics.items()
-                 if isinstance(v, (int, float)) and (k == "train_loss" or k.startswith("val_"))}
+        point = {k: float(f"{float(v):.6g}") for k, v in metrics.items()
+                 if isinstance(v, (int, float)) and (k in TRAIN_KEYS or k.startswith("val_"))}
         if not point:
             return
         curve = self.state["curve"]
@@ -77,9 +79,13 @@ class ProgressReporter:
             curve[-1].update(point)
         else:
             curve.append({"step": step + 1, **point})
-        if len(curve) > MAX_POINTS:                              # 抽稀损失点，保留全部验证点
-            self.state["curve"] = [p for i, p in enumerate(curve) if i % 2 == 0 or any(k != "train_loss"
-                                                                                      for k in p if k != "step")]
+        if len(curve) > MAX_POINTS:                              # 抽稀训练点，保留全部验证点
+            self.state["curve"] = [p for i, p in enumerate(curve)
+                                   if i % 2 == 0 or any(k.startswith("val_") for k in p)]
+
+    def set_info(self, **info) -> None:
+        """模型与训练配置的静态信息（参数量、计算量、优化器…），随下一次写入落库。"""
+        self.state["info"] = {**self.state.get("info", {}), **info}
 
     def __getattr__(self, name: str):
         return getattr(self.tracker, name)
