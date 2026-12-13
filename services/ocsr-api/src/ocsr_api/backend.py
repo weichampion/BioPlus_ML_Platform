@@ -9,6 +9,7 @@ C-24 高并发增强：OnnxLocalBackend 自动探测 CUDAExecutionProvider（回
 from __future__ import annotations
 
 import asyncio
+import base64
 import heapq
 import io
 import logging
@@ -163,6 +164,23 @@ def _preload_cuda_libs() -> None:
                         continue
 
 
+# 单个 Relu 的 ONNX 模型，只用来确认 CUDA 能初始化
+_PROBE_ONNX = "CAgSADozCgwKAXgSAXkiBFJlbHUSAWdaDwoBeBIKCggIARIECgIIAWIPCgF5EgoKCAgBEgQKAggBQgQKABAN"
+
+
+def require_cuda_if_configured() -> None:
+    """ORT_PROVIDERS=cuda 时在进程启动阶段验证 GPU 可用；失败则启动失败，滚动更新会停住而不是换上坏副本。"""
+    if os.environ.get("ORT_PROVIDERS", "auto").strip().lower() not in ("cuda", "gpu"):
+        return
+    _preload_cuda_libs()
+    import onnxruntime as ort  # noqa: PLC0415
+
+    sess = ort.InferenceSession(base64.b64decode(_PROBE_ONNX),
+                                providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+    if sess.get_providers()[0] != "CUDAExecutionProvider":
+        raise RuntimeError("ORT_PROVIDERS=cuda but CUDA cannot be initialised (GPU or CUDA/cuDNN libraries missing)")
+
+
 def create_ort_session(model_path: str | Path) -> tuple[Any, str]:
     """优先启用 CUDAExecutionProvider（真机 GPU），CUDA 运行库不可用时自动优雅降级到 CPUExecutionProvider。"""
     _preload_cuda_libs()
@@ -220,6 +238,7 @@ class OnnxLocalBackend:
 
     def __init__(self, repo_root: str, *, dynamic_batch: bool | None = None,
                  batch_window_ms: float | None = None, max_batch: int | None = None) -> None:
+        require_cuda_if_configured()
         self.repo = Path(repo_root)
         self._sessions: dict[tuple[str, int], tuple[Any, str]] = {}
         self._sess_lock = threading.Lock()

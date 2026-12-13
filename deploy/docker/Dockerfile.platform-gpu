@@ -13,4 +13,5 @@ RUN pip install --no-cache-dir --no-deps --target /opt/ort-gpu -i "$PIP_INDEX_UR
 FROM ${BASE}
 COPY --link --from=gpu /opt/ort-gpu /opt/ort-gpu
 # 排在 site-packages 之前，覆盖平台镜像里的 CPU 版 onnxruntime
-ENV PYTHONPATH=/opt/ort-gpu ORT_CUDA_LIB_GLOB=/opt/ort-gpu/nvidia/*/lib
+ENV PYTHONPATH=/opt/ort-gpu
+ENV LD_LIBRARY_PATH=/opt/ort-gpu/nvidia/cuda_runtime/lib:/opt/ort-gpu/nvidia/cublas/lib:/opt/ort-gpu/nvidia/cudnn/lib:/opt/ort-gpu/nvidia/cufft/lib:/opt/ort-gpu/nvidia/curand/lib:/opt/ort-gpu/nvidia/nvjitlink/lib:/opt/ort-gpu/nvidia/cuda_nvrtc/lib

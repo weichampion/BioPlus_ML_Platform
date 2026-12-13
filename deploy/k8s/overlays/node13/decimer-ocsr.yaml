@@ -21,13 +21,13 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: decimer
-          image: 192.168.1.17:30500/ocsr/backend-gpu:tf2.15.1
+          image: 192.168.1.17:30500/ocsr/backend-gpu:tf2.15.1        # sha256:2bd12565ffd0
           command: ["python", "-u", "/opt/biopulse/ocsr/server.py"]
           ports: [{name: http, containerPort: 19000}]
           env:
             - {name: OCSR_PORT, value: "19000"}
             - {name: DECIMER_WORKERS, value: "1"}
-            - {name: DECIMER_GPU_MEM_MB, value: "1100"}
+            - {name: DECIMER_GPU_MEM_MB, value: "1000"}
             - {name: DECIMER_THREADS, value: "4"}
             - {name: HOME, value: /tmp}
             - {name: TF_CPP_MIN_LOG_LEVEL, value: "3"}
