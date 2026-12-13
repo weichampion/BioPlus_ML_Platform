@@ -196,6 +196,6 @@ export interface TenantRow {
 export type WorkspaceKind = "python" | "java";
 export interface WorkspaceImage { image_id: string; name: string; kind: WorkspaceKind; image: string; description: string;
   components: string[]; enabled: boolean; created_by: string; created_at: string }
-export interface Workspace { workspace_id: string; name: string; owner: string; tenant: string; image_name: string; kind: WorkspaceKind;
-  cpu: number; memory_gb: number; gpumem_mb: number; url: string | null; created_at: string; started_at: string | null;
+export interface Workspace { workspace_id: string; name: string; image_name: string; kind: WorkspaceKind;
+  cpu: number; memory_gb: number; gpumem_mb: number; created_at: string; started_at: string | null;
   state: "running" | "starting" | "queued" | "stopping" | "stopped" | "failed" | "unknown"; detail: string }

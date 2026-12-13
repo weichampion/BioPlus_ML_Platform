@@ -1,4 +1,4 @@
-"""开发环境入口：启动 JupyterLab（:8889，密码登录），并在 :8000/health 向仲裁器自报“是否在用”。
+"""开发环境入口：启动 JupyterLab（:8889，令牌或密码登录），并在 :8000/health 向仲裁器自报“是否在用”。
 
 在用 = 有内核在运行代码；或最近 IDLE_AFTER 秒内有页面操作 / 终端输出；或有后台进程（如终端里的训练）在消耗 CPU。
 不在用一段时间后归还资源，/home/dev 下的文件保留。两种用法：
@@ -11,9 +11,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT, IDLE_AFTER = int(os.environ.get("NB_PORT", "8889")), float(os.environ.get("NB_IDLE_AFTER", "1200"))
 EXIT_IDLE = float(os.environ.get("NB_EXIT_WHEN_IDLE", "0"))
 HOME = os.environ["HOME"]; LAB = shutil.which("jupyter-lab") or sys.exit("镜像里没有 jupyterlab")
-token = secrets.token_hex(24)                              # 仅供本进程读状态
-pw = os.environ.pop("NB_PASSWORD_HASH", "")            # 不留给内核进程
-if not pw:
+access = os.environ.pop("NB_TOKEN", "")                    # 平台分配的访问令牌：平台“打开”时带上，不用密码
+token = access or secrets.token_hex(24)                    # 没有分配时只供本进程读状态
+pw = ""
+if not access:
     with open("/etc/notebook/password-hash") as f: pw = f.read().strip()
 ex, dst = f"{os.path.dirname(os.path.abspath(__file__))}/examples/{os.environ.get('NB_EXAMPLES', '')}", f"{HOME}/examples"
 if os.environ.get("NB_EXAMPLES") and os.path.isdir(ex) and not os.path.exists(dst):   # 首次启动放入示例

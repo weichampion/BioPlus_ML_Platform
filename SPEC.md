@@ -1902,6 +1902,7 @@ DDL 示例：`reference/release/schema.sql`。核心表：
 | C-30 | **在线模型全部使用 GPU**：node13 的 `ocsr-api`（`ORT_PROVIDERS=cuda`，`ORT_GPU_MEM_MB` 限制每会话显存）与 `decimer-ocsr`（`DECIMER_GPU_MEM_MB`）常驻 GPU 并申请 HAMi `gpumem`。指定 GPU 时若不可用 MUST 启动失败，不得静默退回 CPU。 |
 | C-31 | **外部引擎可见**：`GET /v1/models` 与控制台总览的每个能力增加 `external`（无自研发布、由外部引擎应答时为引擎名，否则 `null`），与请求路由共用同一判断；Web 据此开放试用 / 推理并标注“外部引擎”，MUST NOT 伪装成线上版本。 |
 | C-32 | **开发环境**：新表 `workspace_images`（管理员维护的镜像，`kind` ∈ python / java，`components` 记录预装组件）与 `workspaces`（分配给某个用户的 JupyterLab）；`/v1/workspace-images`、`/v1/workspaces`（创建 / 启动 / 停止 / 重置密码 / 删除）。镜像 MUST 来自 `WORKSPACE_IMAGE_PREFIXES` 白名单；使用者只能看到并启停自己的。带 GPU 的 MUST 通过显存仲裁器租约创建，不得绕过；显存 1024–6144 MB 可选（启动时可改），不足 MUST 返回 409 并说明还能申请多少，不排队；Pod 固定为非 root、无特权、不挂 K8s token、模型目录只读；空闲 `WORKSPACE_IDLE_S` 秒自动停止，文件保留。JupyterLab 独立密码只返回一次，仅存哈希。 |
+| C-33 | **开发环境共用**（修订 C-32）：工作区不再指定使用者，所有 `ml-engineer` / `admin` 都可查看、启动、停止、打开；创建与删除仍仅限 `admin`。取消 JupyterLab 密码：每次启动生成随机访问令牌 `workspaces.access_key`，MUST 只由 `POST /v1/workspaces/{id}/open` 返回并写审计，列表接口不得包含。 |
 
 ---
 

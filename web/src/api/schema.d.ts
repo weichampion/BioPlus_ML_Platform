@@ -818,10 +818,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Workspaces
-         * @description 默认只看自己的；管理员 / SRE 传 all=true 看全部。
-         */
+        /** List Workspaces */
         get: operations["list_workspaces_v1_workspaces_get"];
         put?: never;
         /** Create Workspace */
@@ -869,7 +866,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/workspaces/{workspace_id}/reset-password": {
+    "/v1/workspaces/{workspace_id}/open": {
         parameters: {
             query?: never;
             header?: never;
@@ -879,10 +876,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Reset Password
-         * @description 换新密码；运行中的工作区要停止再启动后才生效。
+         * Open Workspace
+         * @description 返回带访问令牌的地址。令牌每次启动都会换，只经这个接口交给有权限的人。
          */
-        post: operations["reset_password_v1_workspaces__workspace_id__reset_password_post"];
+        post: operations["open_workspace_v1_workspaces__workspace_id__open_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1222,10 +1219,6 @@ export interface components {
         WorkspaceBody: {
             /** Name */
             name: string;
-            /** Owner */
-            owner: string;
-            /** Tenant */
-            tenant?: string | null;
             /** Image Id */
             image_id: string;
             /**
@@ -3189,9 +3182,7 @@ export interface operations {
     };
     list_workspaces_v1_workspaces_get: {
         parameters: {
-            query?: {
-                all?: boolean;
-            };
+            query?: never;
             header?: {
                 authorization?: string | null;
                 "x-api-key"?: string | null;
@@ -3333,7 +3324,7 @@ export interface operations {
             };
         };
     };
-    reset_password_v1_workspaces__workspace_id__reset_password_post: {
+    open_workspace_v1_workspaces__workspace_id__open_post: {
         parameters: {
             query?: never;
             header?: {

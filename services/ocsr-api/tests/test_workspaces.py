@@ -69,9 +69,9 @@ def env(api, monkeypatch):
 def test_gpu_workspace_goes_through_arbiter_with_locked_down_pod(env):
     api, cl, admin, img = env
     r = api.client.post("/v1/workspaces", headers=admin,
-                        json={"name": "bart", "owner": "alice", "image_id": img["python"]})
+                        json={"name": "bart", "image_id": img["python"]})
     assert r.status_code == 201, r.text
-    wid, pw = r.json()["workspace_id"], r.json()["password"]
+    wid = r.json()["workspace_id"]
     lease = cl.leases[0]
     assert (lease["holder"], lease["gpumem_mb"], lease["namespace"]) == (wid, 6144, "bp-dev")
     assert lease["preemptible"] is False
@@ -86,15 +86,15 @@ def test_gpu_workspace_goes_through_arbiter_with_locked_down_pod(env):
         "/home/dev": False, "/data/models": True, "/opt/notebook": True}
     assert next(m for m in ct["volumeMounts"] if m["name"] == "homes")["subPath"] == wid     # 各用各的目录
 
-    row = api.client.get("/v1/workspaces?all=true", headers=admin).json()["items"][0]
-    assert row["state"] == "queued" and row["url"] == "http://10.0.0.9:31000/lab"
-    assert pw not in json.dumps(row) and "password_hash" not in row and pw not in json.dumps(lease)
+    row = api.client.get("/v1/workspaces", headers=admin).json()["items"][0]
+    assert row["state"] == "queued"
+    assert not {"access_key", "password_hash"} & set(row)
 
 
 def test_cpu_workspace_creates_job_and_can_restart_after_idle_exit(env):
     api, cl, admin, img = env
     wid = api.client.post("/v1/workspaces", headers=admin, json={
-        "name": "j", "owner": "bob", "image_id": img["java"], "cpu": 2, "memory_gb": 4,
+        "name": "j", "image_id": img["java"], "cpu": 2, "memory_gb": 4,
         "gpumem_mb": 0}).json()["workspace_id"]
     assert not cl.leases and list(cl.jobs) == [wid]
     first = cl.jobs[wid]
@@ -111,24 +111,41 @@ def test_cpu_workspace_creates_job_and_can_restart_after_idle_exit(env):
     assert api.client.get("/v1/workspaces", headers=bob).json()["items"][0]["state"] == "running"
 
 
-def test_owner_can_only_use_own_workspace_and_not_manage(env):
+def test_any_trainer_can_use_but_only_admin_manages(env):
     api, cl, admin, img = env
     wid = api.client.post("/v1/workspaces", headers=admin,
-                          json={"name": "a", "owner": "alice", "image_id": img["python"]}).json()["workspace_id"]
-    alice, bob = (api.token(sub=s, roles=["ml-engineer"]) for s in ("alice", "bob"))
-    assert len(api.client.get("/v1/workspaces", headers=alice).json()["items"]) == 1
-    assert api.client.get("/v1/workspaces", headers=bob).json()["items"] == []
-    assert api.client.get("/v1/workspaces?all=true", headers=alice).status_code == 403
-    assert api.client.post(f"/v1/workspaces/{wid}/stop", headers=bob).status_code == 404
-    other_tenant = api.token(sub="alice", tenant="globex", roles=["ml-engineer"])
-    assert api.client.post(f"/v1/workspaces/{wid}/stop", headers=other_tenant).status_code == 404
-    assert api.client.post(f"/v1/workspaces/{wid}/stop", headers=alice).status_code == 202
-    assert cl.leases[0]["state"] == "ENDED"
-    for method, path in (("POST", f"/v1/workspaces/{wid}/reset-password"), ("DELETE", f"/v1/workspaces/{wid}")):
-        assert api.client.request(method, path, headers=alice).status_code == 403
-    body = {"name": "x", "owner": "alice", "image_id": img["python"]}
-    assert api.client.post("/v1/workspaces", headers=alice, json=body).status_code == 403
-    assert api.client.post("/v1/workspace-images", headers=alice,
+                          json={"name": "a", "image_id": img["python"]}).json()["workspace_id"]
+    trainer = api.token(sub="bob", tenant="globex", roles=["ml-engineer"])          # 不限登录名和租户
+    viewer = api.token(sub="eve", roles=["viewer"])
+    assert len(api.client.get("/v1/workspaces", headers=trainer).json()["items"]) == 1
+    assert api.client.post(f"/v1/workspaces/{wid}/open", headers=trainer).status_code == 409   # 还没运行
+
+    def running():
+        cl.pods = [{"metadata": {"labels": {LABEL: wid}, "creationTimestamp": "1"},
+                    "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}}]
+
+    def token():
+        env_ = cl.leases[-1]["pod_template"]["spec"]["containers"][0]["env"]
+        return next(e["value"] for e in env_ if e["name"] == "NB_TOKEN")
+
+    running()
+    first = token()
+    assert api.client.post(f"/v1/workspaces/{wid}/start", headers=trainer).status_code == 202   # 已在运行：令牌不变
+    r = api.client.post(f"/v1/workspaces/{wid}/open", headers=trainer)
+    assert r.json()["url"] == f"http://10.0.0.9:31000/lab?token={first}"
+    assert first not in api.client.get("/v1/workspaces", headers=trainer).text
+    assert api.client.post(f"/v1/workspaces/{wid}/stop", headers=trainer).status_code == 202
+    cl.pods = []
+    api.client.post(f"/v1/workspaces/{wid}/start", headers=trainer)
+    running()
+    assert token() != first and token() in api.client.post(f"/v1/workspaces/{wid}/open", headers=trainer).json()["url"]
+
+    for method, path in (("GET", ""), ("POST", f"/{wid}/open"), ("POST", f"/{wid}/start"), ("POST", f"/{wid}/stop")):
+        assert api.client.request(method, f"/v1/workspaces{path}", headers=viewer).status_code == 403
+    assert api.client.delete(f"/v1/workspaces/{wid}", headers=trainer).status_code == 403
+    assert api.client.post("/v1/workspaces", headers=trainer,
+                           json={"name": "x", "image_id": img["python"]}).status_code == 403
+    assert api.client.post("/v1/workspace-images", headers=trainer,
                            json={"name": "e", "kind": "python", "image": f"{REG}e:1"}).status_code == 403
 
 
@@ -143,25 +160,24 @@ def test_image_allowlist_and_disabled_image(env, monkeypatch):
     monkeypatch.setenv("WORKSPACE_IMAGE_PREFIXES", "")                  # 未配置白名单：一律拒绝
     assert add(f"{REG}ok:1").status_code == 422
     api.client.patch(f"/v1/workspace-images/{img['java']}", headers=admin, json={"enabled": False})
-    r = api.client.post("/v1/workspaces", headers=admin, json={"name": "j", "owner": "bob", "image_id": img["java"]})
+    r = api.client.post("/v1/workspaces", headers=admin, json={"name": "j", "image_id": img["java"]})
     assert r.status_code == 422
 
 
 def test_cluster_rejection_is_reported_and_leaves_no_record(env):
     api, cl, admin, img = env
     cl.reject = "弹性预算 5000MB < 6144MB"
-    body = {"name": "a", "owner": "alice", "image_id": img["python"]}
-    assert api.client.post("/v1/workspaces", headers=admin, json={**body, "tenant": "nope"}).status_code == 422
+    body = {"name": "a", "image_id": img["python"]}
     r = api.client.post("/v1/workspaces", headers=admin, json=body)
     assert r.status_code == 503 and "弹性预算" in r.json()["details"]["reason"]
     cl.reject = None
-    assert api.client.get("/v1/workspaces?all=true", headers=admin).json()["items"] == []
+    assert api.client.get("/v1/workspaces", headers=admin).json()["items"] == []
     assert cl.svcs == {}
 
 
 def test_gpu_memory_is_selectable_and_shortage_is_an_error_not_a_queue(env):
     api, cl, admin, img = env
-    body = {"name": "a", "owner": "alice", "image_id": img["python"]}
+    body = {"name": "a", "image_id": img["python"]}
 
     def create(mb):
         return api.client.post("/v1/workspaces", headers=admin, json={**body, "gpumem_mb": mb})
@@ -174,7 +190,7 @@ def test_gpu_memory_is_selectable_and_shortage_is_an_error_not_a_queue(env):
     assert r.status_code == 409
     assert r.json()["details"]["reason"] == "显存不足：申请 6.0 GB，目前最多还能申请 4.0 GB，占用者：其他开发环境"
     assert cl.leases[-1]["state"] == "ENDED" and list(cl.svcs) == [wid]           # 撤回申请，不留入口
-    assert len(api.client.get("/v1/workspaces?all=true", headers=admin).json()["items"]) == 1
+    assert len(api.client.get("/v1/workspaces", headers=admin).json()["items"]) == 1
 
     alice = api.token(sub="alice", roles=["ml-engineer"])
     start = f"/v1/workspaces/{wid}/start"
@@ -203,7 +219,7 @@ def test_cpu_and_memory_shortage_is_an_error(env):
 
     def create(cpu, mem):
         return api.client.post("/v1/workspaces", headers=admin, json={
-            "name": "a", "owner": "alice", "image_id": img["java"], "cpu": cpu, "memory_gb": mem, "gpumem_mb": 0})
+            "name": "a", "image_id": img["java"], "cpu": cpu, "memory_gb": mem, "gpumem_mb": 0})
 
     assert create(4, 4).json()["details"]["reason"] == "CPU 不足：申请 4 核，目前最多还能申请 2 核"
     assert create(2, 16).json()["details"]["reason"] == "内存不足：申请 16 GB，目前最多还能申请 10 GB"

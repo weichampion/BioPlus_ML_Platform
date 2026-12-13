@@ -2827,16 +2827,8 @@ paths:
       tags:
       - workspaces
       summary: List Workspaces
-      description: 默认只看自己的；管理员 / SRE 传 all=true 看全部。
       operationId: list_workspaces_v1_workspaces_get
       parameters:
-      - name: all
-        in: query
-        required: false
-        schema:
-          type: boolean
-          default: false
-          title: All
       - name: authorization
         in: header
         required: false
@@ -3028,13 +3020,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
-  /v1/workspaces/{workspace_id}/reset-password:
+  /v1/workspaces/{workspace_id}/open:
     post:
       tags:
       - workspaces
-      summary: Reset Password
-      description: 换新密码；运行中的工作区要停止再启动后才生效。
-      operationId: reset_password_v1_workspaces__workspace_id__reset_password_post
+      summary: Open Workspace
+      description: 返回带访问令牌的地址。令牌每次启动都会换，只经这个接口交给有权限的人。
+      operationId: open_workspace_v1_workspaces__workspace_id__open_post
       parameters:
       - name: workspace_id
         in: path
@@ -3621,15 +3613,6 @@ components:
           maxLength: 60
           minLength: 1
           title: Name
-        owner:
-          type: string
-          pattern: ^[A-Za-z0-9][A-Za-z0-9._@-]{0,62}$
-          title: Owner
-        tenant:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Tenant
         image_id:
           type: string
           title: Image Id
@@ -3655,7 +3638,6 @@ components:
       type: object
       required:
       - name
-      - owner
       - image_id
       title: WorkspaceBody
   securitySchemes:

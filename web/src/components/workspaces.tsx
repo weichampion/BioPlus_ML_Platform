@@ -1,6 +1,6 @@
 // 开发环境（C-32）：工作台与控制台共用的查询、状态标签、启停操作
 import { useState } from "react";
-import { Alert, Button, InputNumber, Modal, Space, Tag, Tooltip, Typography, message } from "antd";
+import { Button, InputNumber, Modal, Space, Tag, Tooltip, Typography, message } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
@@ -19,9 +19,9 @@ const STATE: Record<Workspace["state"], { label: string; color: string }> = {
 export const workspaceError = (e: unknown) =>
   e instanceof ApiError && typeof e.details.reason === "string" ? e.details.reason : describeError(e);
 
-export function useWorkspaces(all: boolean) {
-  return useQuery({ queryKey: ["workspaces", all], refetchInterval: 5000,
-    queryFn: async () => (await api.GET("/v1/workspaces", { params: { query: { all } } })).data as { items: Workspace[]; error: string | null } });
+export function useWorkspaces() {
+  return useQuery({ queryKey: ["workspaces"], refetchInterval: 5000,
+    queryFn: async () => (await api.GET("/v1/workspaces")).data as { items: Workspace[]; error: string | null } });
 }
 
 export const StateTag = ({ ws }: { ws: Workspace }) => (
@@ -32,14 +32,6 @@ export const specText = (w: Pick<Workspace, "cpu" | "memory_gb" | "gpumem_mb">) 
 
 export const GpuInput = (p: { value?: number; onChange?: (v: number | null) => void; id?: string }) =>
   <InputNumber min={1} max={6} step={0.5} {...p} />;
-
-export function showPassword(title: string, password: string, note: string) {
-  Modal.success({ title, width: 560, content: <Space direction="vertical" style={{ width: "100%" }}>
-    <Alert type="warning" showIcon message="密码只显示这一次，请复制后交给使用者" />
-    <Typography.Text code copyable>{password}</Typography.Text>
-    <Typography.Text type="secondary">{note}</Typography.Text>
-  </Space> });
-}
 
 export function WorkspaceActions({ ws }: { ws: Workspace }) {
   const qc = useQueryClient();
@@ -55,10 +47,20 @@ export function WorkspaceActions({ ws }: { ws: Workspace }) {
       await qc.invalidateQueries({ queryKey: ["workspaces"] });
     } catch (e) { message.error(workspaceError(e)); } finally { setBusy(false); }
   }
+  // 先同步打开空白页再跳转，否则会被浏览器当成弹窗拦截
+  async function open() {
+    const tab = window.open("about:blank", "_blank");
+    try {
+      const { url } = (await api.POST("/v1/workspaces/{workspace_id}/open", { params: { path: { workspace_id: ws.workspace_id } } })).data as { url: string };
+      if (!tab) { message.warning("浏览器拦截了新窗口，请允许本站弹出窗口后重试"); return; }
+      tab.opener = null;
+      tab.location.replace(url);
+    } catch (e) { tab?.close(); message.error(workspaceError(e)); }
+  }
   const idle = ws.state === "stopped" || ws.state === "failed";
   return (
     <Space size={4}>
-      {ws.state === "running" && ws.url && <Button type="primary" size="small" href={ws.url} target="_blank" rel="noreferrer">打开</Button>}
+      {ws.state === "running" && <Button type="primary" size="small" onClick={open}>打开</Button>}
       {idle && <Button size="small" loading={busy} onClick={() => ws.gpumem_mb ? setGpuGb(ws.gpumem_mb / 1024) : act("/v1/workspaces/{workspace_id}/start")}>启动</Button>}
       <Modal title={`启动 ${ws.name}`} open={gpuGb !== null} okText="启动" cancelText="取消" confirmLoading={busy} okButtonProps={{ disabled: !gpuGb }}
         onCancel={() => setGpuGb(null)} onOk={() => act("/v1/workspaces/{workspace_id}/start", Math.round((gpuGb ?? 0) * 1024))}>
@@ -66,7 +68,7 @@ export function WorkspaceActions({ ws }: { ws: Workspace }) {
         <div style={{ marginTop: 8 }}><Typography.Text type="secondary">可填 1–6 GB；不够时会提示还能申请多少。</Typography.Text></div>
       </Modal>
       {!idle && ws.state !== "stopping" && <Button size="small" loading={busy} onClick={() => Modal.confirm({
-        title: `停止 ${ws.name}？`, content: "正在运行的代码会中断，已保存的文件会保留。", okText: "停止", cancelText: "取消",
+        title: `停止 ${ws.name}？`, content: "这是共用环境，其他人正在运行的代码也会中断；已保存的文件会保留。", okText: "停止", cancelText: "取消",
         onOk: () => act("/v1/workspaces/{workspace_id}/stop") })}>停止</Button>}
     </Space>
   );

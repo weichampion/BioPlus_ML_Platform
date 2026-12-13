@@ -438,7 +438,7 @@ Index("idx_preempt_status_created", preemption_requests.c.status, preemption_req
 Index("idx_preempt_target", preemption_requests.c.target_kind, preemption_requests.c.target_id)
 
 # ---------------------------------------------------------------------------
-# 开发环境（SPEC §17.7 C-32）：管理员维护镜像，并把一个带 JupyterLab 的 Pod 分配给模型训练者
+# 开发环境（SPEC §17.7 C-32 / C-33）：管理员维护镜像、创建带 JupyterLab 的 Pod，所有模型训练者共用
 # ---------------------------------------------------------------------------
 workspace_images = Table(
     "workspace_images", metadata,
@@ -456,13 +456,14 @@ workspaces = Table(
     "workspaces", metadata,
     Column("workspace_id", Text, primary_key=True),
     Column("name", Text, nullable=False),
-    Column("owner", Text, nullable=False),                # 使用者的登录名（sub）
+    Column("owner", Text),                                # 历史字段，C-33 起不再指定使用者
     Column("tenant", Text, nullable=False),
     Column("image_id", Text, ForeignKey("workspace_images.image_id"), nullable=False),
     Column("cpu", Integer, nullable=False),
     Column("memory_gb", Integer, nullable=False),
     Column("gpumem_mb", Integer, nullable=False),         # 0 = 仅 CPU
-    Column("password_hash", Text, nullable=False),
+    Column("password_hash", Text),                        # 历史字段，C-33 起不再使用密码
+    Column("access_key", Text),                           # 本次启动的访问令牌；只由“打开”接口返回
     Column("node_port", Integer),
     Column("created_by", Text, nullable=False),
     _ts("created_at", default_now=True),

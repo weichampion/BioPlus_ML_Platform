@@ -92,7 +92,7 @@ class WorkspaceRuntime:
     def pod_template(self, ws: dict, image: dict) -> dict:
         wid = ws["workspace_id"]
         env = {"HOME": "/home/dev", "USER": "dev", "SHELL": "/bin/bash", "NB_PORT": str(LAB_PORT),
-               "NB_PASSWORD_HASH": ws["password_hash"], "NB_EXIT_WHEN_IDLE": str(self.idle_s),
+               "NB_TOKEN": ws["access_key"], "NB_EXIT_WHEN_IDLE": str(self.idle_s),
                "NB_EXAMPLES": image["kind"], "OMP_NUM_THREADS": str(ws["cpu"]), "TOKENIZERS_PARALLELISM": "false"}
         res = {"cpu": str(ws["cpu"]), "memory": f"{ws['memory_gb']}Gi"}
         mounts = [("homes", "/home/dev", False, wid), ("models", "/data/models", True, None),
@@ -139,19 +139,20 @@ class WorkspaceRuntime:
                      "ports": [{"name": "lab", "port": LAB_PORT, "targetPort": LAB_PORT}]}})
         return int(svc["spec"]["ports"][0]["nodePort"])
 
-    def start(self, ws: dict, image: dict) -> None:
+    def start(self, ws: dict, image: dict) -> bool:
+        """返回是否真的新建了 Pod；已在运行时什么都不做。"""
         wid, tpl = ws["workspace_id"], self.pod_template(ws, image)
         if self.states().get(wid, {}).get("state") in ("running", "starting", "queued"):
-            return                                            # 已在运行：幂等
+            return False
         self._require_quota(ws)
         if ws["gpumem_mb"]:
             # 低于使用中的常驻开发环境、高于语音合成；不可抢占：不能把开发者写到一半的内核杀掉
             lease = self._arb("POST", "/v1/leases", json={
                 "holder": wid, "tenant": ws["tenant"], "priority": "training-hpo", "gpumem_mb": ws["gpumem_mb"],
                 "node": self.node, "namespace": self.ns, "pod_template": tpl, "grace_sec": 60, "preemptible": False,
-                "resubmit_on_preempt": False, "note": f"workspace {ws['name']} ({ws['owner']})"})
+                "resubmit_on_preempt": False, "note": f"workspace {ws['name']}"})
             self._require_gpu(lease, ws["gpumem_mb"])
-            return
+            return True
         jobs = f"/apis/batch/v1/namespaces/{self.ns}/jobs"
         old = self._k8s("GET", f"{jobs}/{wid}", ok=(404,))
         if old:
@@ -160,6 +161,7 @@ class WorkspaceRuntime:
         self._k8s("POST", jobs, json={
             "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": wid, "labels": {LABEL: wid}},
             "spec": {"backoffLimit": 0, "ttlSecondsAfterFinished": 600, "template": tpl}})
+        return True
 
     def _require_quota(self, ws: dict) -> None:
         """CPU / 内存配额不足时，K8s 只会让 Job 一直建不出 Pod；提前算清楚并报错。"""
