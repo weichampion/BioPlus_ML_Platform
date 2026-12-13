@@ -28,6 +28,8 @@ patches:
     patch: |-
       - {op: replace, path: /spec/hard/requests.cpu, value: "12"}
       - {op: replace, path: /spec/hard/limits.cpu, value: "28"}
+      # 在线模型常驻 GPU：API×2 + DECIMER×1，留 1 个余量（HAMi 切片，显存由 gpumem 限制）
+      - {op: replace, path: /spec/hard/requests.nvidia.com~1gpu, value: "4"}
   # 五个命名空间各有一份 biopulse-config（训练 / 编排 / 在线），必须指向同一套 PG / Redis / S3
   - target: {kind: ConfigMap, name: biopulse-config}
     patch: |-
@@ -48,14 +50,20 @@ patches:
       kind: Deployment
       metadata: {name: ocsr-api, namespace: bp-online}
       spec:
+        # 显存常驻：滚动时先停一个再起一个，不临时多占一份
+        strategy: {rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}
         template:
           spec:
             containers:
               - name: api
+                image: biopulse/platform-gpu:__TAG__     # Dockerfile.platform-gpu
+                resources:
+                  limits: {nvidia.com/gpu: "1", nvidia.com/gpumem: "1100"}
                 env:
+                  - {name: ORT_GPU_MEM_MB, value: "400"}   # 每个会话；灰度期间同时有 stable 与 canary 两个
                   - {name: INFERENCE_BACKEND, value: onnx-local}
                   - {name: MODEL_REPOSITORY, value: /models}
-                  - {name: ORT_PROVIDERS, value: cpu}
+                  - {name: ORT_PROVIDERS, value: cuda}
                   - {name: OCSR_DECIMER_URL, value: "http://decimer-ocsr.bp-online:19000"}
                   # 浏览器访问平台的地址；换入口（域名/端口）时必须同步修改，否则上传与图片预览失败
                   - {name: S3_PUBLIC_ENDPOINT, value: "http://192.168.1.13:5180"}
@@ -85,7 +93,7 @@ patches:
             volumes: [{name: nginx-conf, configMap: {name: web-nginx}}]
   - target: {kind: HorizontalPodAutoscaler, name: ocsr-api}
     patch: |-
-      - {op: replace, path: /spec/maxReplicas, value: 3}
+      - {op: replace, path: /spec/maxReplicas, value: 2}     # 每个副本占 1.1GB 显存，不自动扩
   - target: {kind: Deployment, name: job-worker, namespace: bp-online}
     patch: |-
       apiVersion: apps/v1

@@ -49,6 +49,21 @@ def canonicalize(smiles: str) -> dict:
 _predict = None
 
 
+def setup_gpu(tf) -> None:
+    """DECIMER_GPU_MEM_MB>0：必须用 GPU（没有就启动失败，不悄悄退回 CPU），并限制 TF 显存。
+
+    实测不限制时 TF 会占 5GB+，限制到 900MB 速度与结果不变；另有约 200MB CUDA 上下文不在此限制内。
+    """
+    limit = int(os.getenv("DECIMER_GPU_MEM_MB", "0"))
+    if limit <= 0:
+        return
+    gpus = tf.config.list_physical_devices("GPU")
+    if not gpus:
+        raise RuntimeError("DECIMER_GPU_MEM_MB is set but TensorFlow sees no GPU")
+    tf.config.set_logical_device_configuration(gpus[0], [tf.config.LogicalDeviceConfiguration(memory_limit=limit)])
+    tf.config.experimental.set_memory_growth = lambda *_: None     # DECIMER 导入时会调用，与上限互斥
+
+
 def _load_model(barrier, threads: int) -> None:
     global _predict
     import numpy as np  # noqa: PLC0415
@@ -56,6 +71,7 @@ def _load_model(barrier, threads: int) -> None:
 
     tf.config.threading.set_intra_op_parallelism_threads(threads)
     tf.config.threading.set_inter_op_parallelism_threads(1)
+    setup_gpu(tf)
     from DECIMER import predict_SMILES  # noqa: PLC0415  导入即加载模型
     from rdkit import Chem  # noqa: PLC0415
     from rdkit.Chem import Draw  # noqa: PLC0415
@@ -174,6 +190,7 @@ def create_app(infer=None):
             raise HTTPException(503, "worker process died")
         s = state["sched"]
         return {"status": "ok", "engine": "decimer", "model": "DECIMER-V2", "workers": workers, "busy": s.busy,
+                "device": "cuda" if int(os.getenv("DECIMER_GPU_MEM_MB", "0")) > 0 else "cpu",
                 "queued": len(s._heap), "latency_s": round(s.latency_s, 3)}
 
     @app.post("/predict")

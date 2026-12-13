@@ -16,6 +16,8 @@ export NO_PROXY="${NO_PROXY:-localhost,127.0.0.1},$API_HOST" no_proxy="${no_prox
 if [ "${SKIP_BUILD:-0}" != 1 ]; then
   docker build -f deploy/docker/Dockerfile.python --build-arg BASE="$PY_BASE" --build-arg PIP_INDEX_URL="$PIP_INDEX_URL" \
     -t "biopulse/platform:$TAG" .
+  docker build -f deploy/docker/Dockerfile.platform-gpu --build-arg BASE="biopulse/platform:$TAG" \
+    --build-arg PIP_INDEX_URL="$PIP_INDEX_URL" -t "biopulse/platform-gpu:$TAG" deploy/decimer
   # 国内镜像源拿不到 node 基础镜像：前端在本机构建，再用同一份 nginx 配置打包
   ctx=$(mktemp -d); trap 'rm -rf "$ctx"' EXIT
   (cd web && { [ -e node_modules ] || npm ci; } && npx tsc --noEmit -p . && npx vite build --outDir "$ctx/dist" --emptyOutDir)
@@ -35,7 +37,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
   docker build -f deploy/docker/Dockerfile.airflow --build-arg BASE="${AIRFLOW_BASE:-$PY_BASE}" \
     --build-arg PIP_INDEX_URL="$PIP_INDEX_URL" --build-arg DEBIAN_MIRROR="${DEBIAN_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn}" \
     -t "biopulse/airflow:$TAG" .
-  for i in platform web trainer airflow; do docker save "biopulse/$i:$TAG" | ctr -n k8s.io images import -; done
+  for i in platform platform-gpu web trainer airflow; do docker save "biopulse/$i:$TAG" | ctr -n k8s.io images import -; done
 fi
 
 mkdir -p /data/biopulse/pv/{model-registry,release-artifacts,redis,postgres,minio,train-ocsr,train-path,airflow-logs}

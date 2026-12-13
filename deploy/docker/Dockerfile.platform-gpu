@@ -1,0 +1,16 @@
+# 在线推理（ocsr-api）GPU 镜像：平台镜像 + onnxruntime-gpu 与 CUDA 12 / cuDNN 9 运行库
+#   docker build -f deploy/docker/Dockerfile.platform-gpu --build-arg BASE=biopulse/platform:<tag> -t biopulse/platform-gpu:<tag> deploy/decimer
+# GPU 库单独成层（约 3GB，--link 使其不随平台镜像变化）：改代码后重建不用重新下载和传输。
+ARG BASE=biopulse/platform:latest
+ARG PY_BASE=docker.m.daocloud.io/library/python:3.11-slim
+FROM ${PY_BASE} AS gpu
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN pip install --no-cache-dir --no-deps --target /opt/ort-gpu -i "$PIP_INDEX_URL" \
+      onnxruntime-gpu==1.22.0 coloredlogs==15.0.1 humanfriendly==10.0 nvidia-cuda-runtime-cu12==12.9.79 \
+      nvidia-cublas-cu12==12.9.3.13 nvidia-cudnn-cu12==9.29.0.40 nvidia-cufft-cu12==11.4.1.4 \
+      nvidia-curand-cu12==10.3.10.19 nvidia-nvjitlink-cu12==12.9.86 nvidia-cuda-nvrtc-cu12==12.9.86
+
+FROM ${BASE}
+COPY --link --from=gpu /opt/ort-gpu /opt/ort-gpu
+# 排在 site-packages 之前，覆盖平台镜像里的 CPU 版 onnxruntime
+ENV PYTHONPATH=/opt/ort-gpu ORT_CUDA_LIB_GLOB=/opt/ort-gpu/nvidia/*/lib

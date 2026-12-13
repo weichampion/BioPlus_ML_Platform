@@ -1,0 +1,13 @@
+# DECIMER-V2 GPU 镜像：原镜像（TF 2.15.1 + DECIMER 2.8 + 权重）只缺 CUDA 运行库，这里按 tensorflow[and-cuda]==2.15.1 的锁定版本补齐
+ARG BASE=192.168.1.17:30500/ocsr/backend:latest
+FROM ${BASE}
+ARG PIP_INDEX_URL=https://pypi.org/simple
+USER root
+RUN pip install --no-cache-dir -i "$PIP_INDEX_URL" --no-deps \
+      nvidia-cublas-cu12==12.2.5.6 nvidia-cuda-cupti-cu12==12.2.142 nvidia-cuda-nvcc-cu12==12.2.140 \
+      nvidia-cuda-runtime-cu12==12.2.140 nvidia-cudnn-cu12==8.9.4.25 nvidia-cufft-cu12==11.0.8.103 \
+      nvidia-cusolver-cu12==11.5.2.141 nvidia-cusparse-cu12==12.1.2.141 nvidia-nccl-cu12==2.16.5 \
+      nvidia-nvjitlink-cu12==12.2.140 \
+ && SP=$(python -c 'import sysconfig;print(sysconfig.get_paths()["purelib"])') \
+ && ls -d "$SP"/nvidia/*/lib > /etc/ld.so.conf.d/nvidia-pip.conf && ldconfig
+ENV XLA_FLAGS=--xla_gpu_cuda_data_dir=/usr/local/lib/python3.11/site-packages/nvidia/cuda_nvcc

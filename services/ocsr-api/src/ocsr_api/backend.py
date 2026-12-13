@@ -173,10 +173,16 @@ def create_ort_session(model_path: str | Path) -> tuple[Any, str]:
     so.inter_op_num_threads = 1
     mode = os.environ.get("ORT_PROVIDERS", "auto").strip().lower()
     avail = set(ort.get_available_providers())
+    strict = mode in ("cuda", "gpu")                         # 指定 GPU 时不允许悄悄退回 CPU
+    if strict and "CUDAExecutionProvider" not in avail:
+        raise RuntimeError("ORT_PROVIDERS=cuda but onnxruntime has no CUDAExecutionProvider")
     if mode in ("auto", "cuda", "gpu") and "CUDAExecutionProvider" in avail:
+        cuda: dict[str, str] = {"cudnn_conv_use_max_workspace": "0"}
+        if limit_mb := int(os.environ.get("ORT_GPU_MEM_MB", "0")):   # 每个会话的显存上限
+            cuda |= {"gpu_mem_limit": str(limit_mb * 2**20), "arena_extend_strategy": "kSameAsRequested"}
         try:
             sess = ort.InferenceSession(str(model_path), sess_options=so,
-                                        providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+                                        providers=[("CUDAExecutionProvider", cuda), "CPUExecutionProvider"])
             active = sess.get_providers()[0]
             if active == "CUDAExecutionProvider":
                 # 预跑一次极小输入确认 cuDNN/cublas 动态库确实可调用，否则立即回退 CPU
@@ -185,8 +191,10 @@ def create_ort_session(model_path: str | Path) -> tuple[Any, str]:
                 dt = np.float16 if "float16" in in0.type else np.float32
                 sess.run(None, {in0.name: np.zeros(shape, dtype=dt)})
                 return sess, "CUDAExecutionProvider"
+            if strict:
+                raise RuntimeError(f"CUDAExecutionProvider failed to initialise, got {active}")
         except Exception as exc:  # noqa: BLE001
-            if mode in ("cuda", "gpu"):
+            if strict:
                 raise
             log.info("CUDAExecutionProvider unavailable (%s); falling back to CPUExecutionProvider", exc)
     sess = ort.InferenceSession(str(model_path), sess_options=so, providers=["CPUExecutionProvider"])

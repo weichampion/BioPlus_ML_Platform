@@ -1,5 +1,7 @@
 # DECIMER-V2 OCSR 引擎（代码 deploy/decimer/server.py，由 deploy.sh 生成 ConfigMap decimer-server）。
-# 实测（2080Ti 机器，CPU 推理）：2 进程 × 4 线程 ≈ 1.7 张/秒、P50 1.1s；每进程 4GB+，4 进程会超出 16Gi 被 OOM。
+# GPU 推理：镜像 deploy/docker/Dockerfile.decimer-gpu（只比原镜像多 CUDA 运行库），单进程约 0.4s/张（CPU 2 进程时 P50 约 1s）。
+# 显存：TF 上限 DECIMER_GPU_MEM_MB + 约 200MB CUDA 上下文 ≤ HAMi 配额 nvidia.com/gpumem；常驻，计入仲裁器的固定显存。
+# 回滚到 CPU：image 换回 192.168.1.17:30500/ocsr/backend@sha256:25a44b2f…，去掉 DECIMER_GPU_MEM_MB 和两个 nvidia.com 资源，DECIMER_WORKERS=2。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,12 +21,13 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: decimer
-          image: 192.168.1.17:30500/ocsr/backend@sha256:25a44b2fc8794453bc956b92b328962b8b74a4d03a0730d23043ab88ffa43878
+          image: 192.168.1.17:30500/ocsr/backend-gpu:tf2.15.1
           command: ["python", "-u", "/opt/biopulse/ocsr/server.py"]
           ports: [{name: http, containerPort: 19000}]
           env:
             - {name: OCSR_PORT, value: "19000"}
-            - {name: DECIMER_WORKERS, value: "2"}
+            - {name: DECIMER_WORKERS, value: "1"}
+            - {name: DECIMER_GPU_MEM_MB, value: "1100"}
             - {name: DECIMER_THREADS, value: "4"}
             - {name: HOME, value: /tmp}
             - {name: TF_CPP_MIN_LOG_LEVEL, value: "3"}
@@ -32,7 +35,7 @@ spec:
           startupProbe: {httpGet: {path: /health, port: 19000}, periodSeconds: 5, failureThreshold: 60}
           readinessProbe: {httpGet: {path: /health, port: 19000}, periodSeconds: 5, timeoutSeconds: 3}
           livenessProbe: {httpGet: {path: /health, port: 19000}, periodSeconds: 10, timeoutSeconds: 5}
-          resources: {requests: {cpu: "4", memory: 8Gi}, limits: {cpu: "8", memory: 12Gi}}
+          resources: {requests: {cpu: "4", memory: 8Gi}, limits: {cpu: "8", memory: 12Gi, nvidia.com/gpu: "1", nvidia.com/gpumem: "1400"}}
           volumeMounts:
             - {name: code, mountPath: /opt/biopulse/ocsr, readOnly: true}
             - {name: tmp, mountPath: /tmp}
