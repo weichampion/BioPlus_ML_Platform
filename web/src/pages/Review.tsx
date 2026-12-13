@@ -15,15 +15,14 @@ export const QUEUE_KEY = "bp.review.queue";
 export const loadQueue = (): string[] => JSON.parse(sessionStorage.getItem(QUEUE_KEY) ?? "[]");
 export const saveQueue = (ids: string[]) => sessionStorage.setItem(QUEUE_KEY, JSON.stringify(ids));
 
-/** 小图最多放大到 128 像素（再大只会更糊），大图按栏宽显示、点开看原尺寸 */
+/** 按原始大小显示，不放大；比栏宽还大的图缩到栏宽，点开看原尺寸 */
 function SourceImage({ url }: { url: string }) {
   const [size, setSize] = useState<[number, number] | null>(null);
-  const long = size ? Math.max(...size) : 0, small = long > 0 && long < 128;
   return (
     <>
-      <Image src={url} alt="原图" preview={!small} width={small ? Math.round(size![0] * 128 / long) : undefined} style={{ maxWidth: "100%", border: "1px solid #eee" }}
+      <Image src={url} alt="原图" style={{ maxWidth: "100%", border: "1px solid #eee" }}
         onLoad={(e) => { const i = e.target as HTMLImageElement; setSize([i.naturalWidth, i.naturalHeight]); }} />{/* antd 把事件挂在外层容器上，要取 target */}
-      {size && <div><Typography.Text type="secondary">原始分辨率 {size[0]}×{size[1]}{small ? "，图片本身较小，放大也不会更清楚" : "，点击查看原尺寸"}</Typography.Text></div>}
+      {size && <div><Typography.Text type="secondary">原始分辨率 {size[0]}×{size[1]}</Typography.Text></div>}
     </>
   );
 }
