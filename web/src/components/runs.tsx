@@ -12,7 +12,7 @@ import { workspaceError } from "./workspaces";
 export const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 2 ** 20 ? `${(n / 1024).toFixed(0)} KB` : n < 2 ** 30 ? `${(n / 2 ** 20).toFixed(1)} MB` : `${(n / 2 ** 30).toFixed(2)} GB`);
 export const isActive = (r: Pick<CodeRun, "status">) => r.status === "queued" || r.status === "running";
 /** 各框架自动打印的辅助数值，不是用户关心的结果 */
-const NOISE = /^(epoch|step|learning_rate|lr|grad_norm|total_flos|.*(_runtime|_per_second|_flos))$/;
+const NOISE = /^(t|epoch|step|learning_rate|lr|grad_norm|total_flos|.*(_runtime|_per_second|_flos))$/;
 export const isResult = (k: string) => !NOISE.test(k);
 export const fmtNum = (v: number) => (Number.isInteger(v) ? String(v) : Math.abs(v) >= 100 ? v.toFixed(1) : String(Number(v.toPrecision(4))));
 export function runTime(r: CodeRun): string {
