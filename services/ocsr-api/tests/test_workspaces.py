@@ -15,11 +15,15 @@ class Cluster:
 
     def __init__(self):
         self.jobs, self.svcs, self.leases, self.pods, self.reject = {}, {}, [], [], None
+        self.used = {"limits.cpu": "0", "limits.memory": "0"}
         self.blocked = "回收 model:tts"                    # 默认：正在腾出显存
 
     def k8s(self, req):
         kind, _, name = req.url.path.partition("/bp-dev/")[2].partition("/")
         store = {"jobs": self.jobs, "services": self.svcs}.get(kind)
+        if kind == "resourcequotas":
+            hard = {"limits.cpu": "12", "limits.memory": "40Gi"}
+            return httpx.Response(200, json={"items": [{"status": {"hard": hard, "used": self.used}}]})
         if kind == "pods":
             return httpx.Response(200, json={"items": self.pods})
         if req.method == "POST":
@@ -94,10 +98,11 @@ def test_cpu_workspace_creates_job_and_can_restart_after_idle_exit(env):
         "gpumem_mb": 0}).json()["workspace_id"]
     assert not cl.leases and list(cl.jobs) == [wid]
     first = cl.jobs[wid]
+    cl.pods = [{"metadata": {"labels": {LABEL: wid}, "creationTimestamp": "1"}, "status": {"phase": "Pending"}}]
     bob = api.token(sub="bob", roles=["ml-engineer"])
     assert api.client.post(f"/v1/workspaces/{wid}/start", headers=bob).status_code == 202
     assert cl.jobs[wid] is first                                        # 运行中：幂等
-    first["status"] = {"succeeded": 1}                                  # 空闲自动退出
+    first["status"], cl.pods = {"succeeded": 1}, []                     # 空闲自动退出
     assert api.client.get("/v1/workspaces", headers=bob).json()["items"][0]["state"] == "stopped"
     assert api.client.post(f"/v1/workspaces/{wid}/start", headers=bob).status_code == 202
     assert cl.jobs[wid] is not first
@@ -190,3 +195,16 @@ def test_gpu_memory_is_selectable_and_shortage_is_an_error_not_a_queue(env):
     ("17: 等待正在释放的显存", False), ("", False)])
 def test_gpu_shortage_ignores_transient_states(blocked, short):
     assert bool(gpu_shortage(blocked, 6144)) is short
+
+
+def test_cpu_and_memory_shortage_is_an_error(env):
+    api, cl, admin, img = env
+    cl.used = {"limits.cpu": "9500m", "limits.memory": "30Gi"}
+
+    def create(cpu, mem):
+        return api.client.post("/v1/workspaces", headers=admin, json={
+            "name": "a", "owner": "alice", "image_id": img["java"], "cpu": cpu, "memory_gb": mem, "gpumem_mb": 0})
+
+    assert create(4, 4).json()["details"]["reason"] == "CPU 不足：申请 4 核，目前最多还能申请 2 核"
+    assert create(2, 16).json()["details"]["reason"] == "内存不足：申请 16 GB，目前最多还能申请 10 GB"
+    assert not cl.jobs and not cl.svcs and create(2, 8).status_code == 201

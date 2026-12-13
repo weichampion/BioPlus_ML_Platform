@@ -31,11 +31,11 @@ patches:
       - {op: replace, path: /spec/hard/limits.cpu, value: "28"}
       # 在线模型常驻 GPU：API×2 + DECIMER×1，留 1 个余量（HAMi 切片，显存由 gpumem 限制）
       - {op: replace, path: /spec/hard/requests.nvidia.com~1gpu, value: "4"}
-  # 开发环境（C-32）：一个带 GPU 的工作区（4 核 / 16Gi / 6GB）+ 两三个 CPU 工作区
+  # 开发环境（C-32）：GPU 个数只是切片数（每个至少 1GB，最多 6 个），显存总量由仲裁器控制
   - target: {kind: ResourceQuota, name: quota, namespace: bp-dev}
     patch: |-
       - {op: replace, path: /spec/hard/limits.memory, value: 40Gi}
-      - {op: replace, path: /spec/hard/requests.nvidia.com~1gpu, value: "1"}
+      - {op: replace, path: /spec/hard/requests.nvidia.com~1gpu, value: "6"}
   # 五个命名空间各有一份 biopulse-config（训练 / 编排 / 在线），必须指向同一套 PG / Redis / S3
   - target: {kind: ConfigMap, name: biopulse-config}
     patch: |-

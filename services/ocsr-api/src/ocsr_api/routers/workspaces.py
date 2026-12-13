@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from ..auth import Principal, require
 from ..deps import get_state, principal
 from ..state import AppState
-from ..workspace_runtime import GpuShortage, WorkspaceError
+from ..workspace_runtime import Shortage, WorkspaceError
 
 router = APIRouter(tags=["workspaces"])
 ADMIN, VIEW = ("admin",), ("admin", "sre")
@@ -79,7 +79,7 @@ def _runtime(st: AppState):
 def _call(fn, *args):
     try:
         return fn(*args)
-    except GpuShortage as exc:
+    except Shortage as exc:
         raise ApiError("conflict", str(exc), details={"reason": str(exc)}) from exc
     except WorkspaceError as exc:
         raise ApiError("dependency_unavailable", str(exc), details={"reason": str(exc)}) from exc

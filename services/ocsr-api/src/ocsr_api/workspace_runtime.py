@@ -27,8 +27,15 @@ class WorkspaceError(RuntimeError):
     """集群或仲裁器拒绝了请求；message 可直接给管理员看。"""
 
 
-class GpuShortage(WorkspaceError):
-    """显存不够，且占用者不会马上让出。"""
+class Shortage(WorkspaceError):
+    """显存 / CPU / 内存不够，且不会马上空出来。"""
+
+
+def _amount(q: str) -> float:
+    """K8s 数量 → 基本单位（核 / 字节）"""
+    m = re.fullmatch(r"([\d.]+)([a-zA-Z]*)", str(q))
+    scale = {"": 1, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40}
+    return float(m[1]) * scale[m[2]]
 
 
 def gpu_shortage(blocked: str, mb: int) -> str | None:
@@ -134,6 +141,9 @@ class WorkspaceRuntime:
 
     def start(self, ws: dict, image: dict) -> None:
         wid, tpl = ws["workspace_id"], self.pod_template(ws, image)
+        if self.states().get(wid, {}).get("state") in ("running", "starting", "queued"):
+            return                                            # 已在运行：幂等
+        self._require_quota(ws)
         if ws["gpumem_mb"]:
             # 低于使用中的常驻开发环境、高于语音合成；不可抢占：不能把开发者写到一半的内核杀掉
             lease = self._arb("POST", "/v1/leases", json={
@@ -145,13 +155,25 @@ class WorkspaceRuntime:
         jobs = f"/apis/batch/v1/namespaces/{self.ns}/jobs"
         old = self._k8s("GET", f"{jobs}/{wid}", ok=(404,))
         if old:
-            if not (old.get("status", {}).get("succeeded") or old.get("status", {}).get("failed")):
-                return                                        # 已在运行：幂等
             self._k8s("DELETE", f"{jobs}/{wid}", ok=(404,), json={"propagationPolicy": "Background"})
         tpl["spec"]["priorityClassName"] = "dev"
         self._k8s("POST", jobs, json={
             "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": wid, "labels": {LABEL: wid}},
             "spec": {"backoffLimit": 0, "ttlSecondsAfterFinished": 600, "template": tpl}})
+
+    def _require_quota(self, ws: dict) -> None:
+        """CPU / 内存配额不足时，K8s 只会让 Job 一直建不出 Pod；提前算清楚并报错。"""
+        quotas = self._k8s("GET", f"/api/v1/namespaces/{self.ns}/resourcequotas") or {}
+        for q in quotas.get("items", []):
+            hard, used = q.get("status", {}).get("hard", {}), q.get("status", {}).get("used", {})
+            for key, label, want, unit in (("limits.cpu", "CPU ", ws["cpu"], 1),
+                                           ("limits.memory", "内存", ws["memory_gb"], 2**30)):
+                if key not in hard:
+                    continue
+                left = (_amount(hard[key]) - _amount(used.get(key, "0"))) / unit
+                if want > left:
+                    name = "核" if unit == 1 else "GB"
+                    raise Shortage(f"{label}不足：申请 {want} {name}，目前最多还能申请 {max(0, int(left))} {name}")
 
     def _require_gpu(self, lease: dict, mb: int) -> None:
         """显存不足时撤回申请并报错，不排队；连续两次都不足才算，避开仲裁器调度的瞬间状态。"""
@@ -163,7 +185,7 @@ class WorkspaceRuntime:
             short = short + 1 if why else 0
             if why and short >= 2:
                 self._arb("DELETE", f"/v1/leases/{lease['lease_id']}")
-                raise GpuShortage(why)
+                raise Shortage(why)
             time.sleep(self.poll_s)
             lease = self._arb("GET", f"/v1/leases/{lease['lease_id']}")
 
