@@ -28,7 +28,7 @@ export function WorkspaceAdmin() {
 
   async function run(fn: () => Promise<void>) {
     setSaving(true);
-    try { await fn(); } catch (e) { message.error(workspaceError(e)); } finally {
+    try { await fn(); } catch (e) { message.error(workspaceError(e), 8); } finally {
       setSaving(false);
       qc.invalidateQueries({ queryKey: ["workspaces"] });
       qc.invalidateQueries({ queryKey: ["workspace-images"] });

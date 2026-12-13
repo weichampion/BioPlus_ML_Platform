@@ -45,7 +45,7 @@ export function WorkspaceActions({ ws }: { ws: Workspace }) {
       else await api.POST("/v1/workspaces/{workspace_id}/stop", { params });
       setGpuGb(null);
       await qc.invalidateQueries({ queryKey: ["workspaces"] });
-    } catch (e) { message.error(workspaceError(e)); } finally { setBusy(false); }
+    } catch (e) { message.error(workspaceError(e), 8); } finally { setBusy(false); }
   }
   // 先同步打开空白页再跳转，否则会被浏览器当成弹窗拦截
   async function open() {
@@ -55,7 +55,7 @@ export function WorkspaceActions({ ws }: { ws: Workspace }) {
       if (!tab) { message.warning("浏览器拦截了新窗口，请允许本站弹出窗口后重试"); return; }
       tab.opener = null;
       tab.location.replace(url);
-    } catch (e) { tab?.close(); message.error(workspaceError(e)); }
+    } catch (e) { tab?.close(); message.error(workspaceError(e), 8); }
   }
   const idle = ws.state === "stopped" || ws.state === "failed";
   return (
