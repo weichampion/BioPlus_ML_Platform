@@ -96,7 +96,7 @@ export function WorkspaceAdmin() {
       </Card>
 
       <Modal title="创建开发环境" open={dlg === "workspace"} onCancel={() => setDlg(null)} onOk={() => form.submit()} confirmLoading={saving} okText="创建" cancelText="取消" forceRender>
-        <Form form={form} layout="vertical" onFinish={create}>
+        <Form name="workspace" form={form} layout="vertical" onFinish={create}>
           <Form.Item name="kind" label="环境"><Radio.Group optionType="button" buttonStyle="solid" options={KIND_OPTIONS} onChange={(e) => pickKind(e.target.value)} /></Form.Item>
           <Form.Item name="image_id" label="镜像" rules={[{ required: true, message: "请选择镜像；没有可选项时先添加镜像" }]}>
             <Select options={usable(kind).map((i) => ({ value: i.image_id, label: i.name }))} /></Form.Item>
@@ -115,7 +115,7 @@ export function WorkspaceAdmin() {
         </Form>
       </Modal>
       <Modal title="添加镜像" open={dlg === "image"} onCancel={() => setDlg(null)} footer={null} destroyOnClose>
-        <Form<NewImage> layout="vertical" onFinish={addImage} initialValues={{ kind: "python" }}>
+        <Form<NewImage> name="image" layout="vertical" onFinish={addImage} initialValues={{ kind: "python" }}>
           <Form.Item name="kind" label="环境"><Radio.Group optionType="button" buttonStyle="solid" options={KIND_OPTIONS} /></Form.Item>
           <Form.Item name="name" label="名称" rules={[{ required: true, message: "请填写名称" }]}><Input maxLength={60} /></Form.Item>
           <Form.Item name="image" label="镜像地址" rules={[{ required: true, message: "请填写镜像地址" }]}
