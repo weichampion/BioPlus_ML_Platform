@@ -58,6 +58,8 @@ def gpu_shortage(blocked: str, mb: int) -> str | None:
 
 class WorkspaceRuntime:
     poll_s = 0.7
+    lab_transport = None                                 # 测试用：替换访问 Pod 的 HTTP 传输层
+
     def __init__(self, namespace: str, arbiter_url: str, node: str, public_host: str, *,
                  k8s: httpx.Client | None = None, arbiter: httpx.Client | None = None, idle_s: int = 1800) -> None:
         self.ns, self.node, self.public_host, self.idle_s = namespace, node, public_host, idle_s
@@ -129,6 +131,10 @@ class WorkspaceRuntime:
                    {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "1Gi"}}],
             },
         }
+
+    def lab_url(self, wid: str) -> str:
+        """集群内访问工作区 Jupyter 服务的地址。"""
+        return f"http://{wid}.{self.ns}.svc.cluster.local:{LAB_PORT}"
 
     # ---------------------------------------------------------------- 动作
     def ensure_service(self, wid: str) -> int:

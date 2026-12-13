@@ -83,3 +83,12 @@ spec:
   storageClassName: ""
   volumeName: bp-n17-workspace-service
   resources: {requests: {storage: 1Gi}}
+---
+# 平台后端代浏览器访问工作区的 Jupyter 服务（C-34）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: ocsr-api-to-workspaces, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: ocsr-api}}
+  policyTypes: [Egress]
+  egress: [{to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-dev}}}], ports: [{port: 8889}]}]

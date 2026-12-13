@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Button, InputNumber, Modal, Space, Tag, Tooltip, Typography, message } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { Workspace, WorkspaceKind } from "../api/views";
@@ -33,7 +34,9 @@ export const specText = (w: Pick<Workspace, "cpu" | "memory_gb" | "gpumem_mb">) 
 export const GpuInput = (p: { value?: number; onChange?: (v: number | null) => void; id?: string }) =>
   <InputNumber min={1} max={6} step={0.5} {...p} />;
 
-export function WorkspaceActions({ ws }: { ws: Workspace }) {
+/** embedded：已经在这个环境的页面里，不再显示“打开” */
+export function WorkspaceActions({ ws, embedded }: { ws: Workspace; embedded?: boolean }) {
+  const nav = useNavigate();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [gpuGb, setGpuGb] = useState<number | null>(null);       // 非空 = 正在选显存
@@ -47,20 +50,10 @@ export function WorkspaceActions({ ws }: { ws: Workspace }) {
       await qc.invalidateQueries({ queryKey: ["workspaces"] });
     } catch (e) { message.error(workspaceError(e), 8); } finally { setBusy(false); }
   }
-  // 先同步打开空白页再跳转，否则会被浏览器当成弹窗拦截
-  async function open() {
-    const tab = window.open("about:blank", "_blank");
-    try {
-      const { url } = (await api.POST("/v1/workspaces/{workspace_id}/open", { params: { path: { workspace_id: ws.workspace_id } } })).data as { url: string };
-      if (!tab) { message.warning("浏览器拦截了新窗口，请允许本站弹出窗口后重试"); return; }
-      tab.opener = null;
-      tab.location.replace(url);
-    } catch (e) { tab?.close(); message.error(workspaceError(e), 8); }
-  }
   const idle = ws.state === "stopped" || ws.state === "failed";
   return (
     <Space size={4}>
-      {ws.state === "running" && <Button type="primary" size="small" onClick={open}>打开</Button>}
+      {ws.state === "running" && !embedded && <Button type="primary" size="small" onClick={() => nav(`/workspaces/${ws.workspace_id}`)}>打开</Button>}
       {idle && <Button size="small" loading={busy} onClick={() => ws.gpumem_mb ? setGpuGb(ws.gpumem_mb / 1024) : act("/v1/workspaces/{workspace_id}/start")}>启动</Button>}
       <Modal title={`启动 ${ws.name}`} open={gpuGb !== null} okText="启动" cancelText="取消" confirmLoading={busy} okButtonProps={{ disabled: !gpuGb }}
         onCancel={() => setGpuGb(null)} onOk={() => act("/v1/workspaces/{workspace_id}/start", Math.round((gpuGb ?? 0) * 1024))}>

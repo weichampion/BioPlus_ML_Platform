@@ -1,3 +1,5 @@
+import { lazy, Suspense } from "react";
+import { Spin } from "antd";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { ConsoleShell, WorkspaceShell } from "./components/AppShell";
 import { useAuth } from "./auth";
@@ -19,6 +21,8 @@ import Workspaces from "./pages/Workspaces";
 import TrainingDetail from "./pages/TrainingDetail";
 import Overview from "./pages/admin/Overview";
 import Tenants from "./pages/admin/Tenants";
+
+const WorkspaceDetail = lazy(() => import("./pages/WorkspaceDetail"));   // 带代码编辑器，用到时再加载
 
 function Landing() {
   const { claims } = useAuth();
@@ -43,6 +47,7 @@ export default function App() {
         <Route path="/datasets" element={<Datasets />} />
         <Route path="/taskspecs" element={<Tasks />} />
         <Route path="/workspaces" element={<Workspaces />} />
+        <Route path="/workspaces/:id" element={<Suspense fallback={<Spin />}><WorkspaceDetail /></Suspense>} />
       </Route>
       <Route path="/admin" element={<ConsoleShell />}>
         <Route index element={<Overview />} />

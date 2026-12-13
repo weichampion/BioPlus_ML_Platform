@@ -8,6 +8,15 @@ data:
       listen 8080;
       root /usr/share/nginx/html;
       client_max_body_size 210m;
+      # 代码执行页面的实时通道（C-34）
+      location ~ ^/v1/workspaces/[^/]+/kernels/[^/]+/channels$ {
+        proxy_pass http://ocsr-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_read_timeout 3600s;
+      }
       location /v1/ {
         proxy_pass http://ocsr-api:8080;
         proxy_set_header X-Request-Id $request_id;

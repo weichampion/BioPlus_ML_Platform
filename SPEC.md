@@ -1903,6 +1903,7 @@ DDL 示例：`reference/release/schema.sql`。核心表：
 | C-31 | **外部引擎可见**：`GET /v1/models` 与控制台总览的每个能力增加 `external`（无自研发布、由外部引擎应答时为引擎名，否则 `null`），与请求路由共用同一判断；Web 据此开放试用 / 推理并标注“外部引擎”，MUST NOT 伪装成线上版本。 |
 | C-32 | **开发环境**：新表 `workspace_images`（管理员维护的镜像，`kind` ∈ python / java，`components` 记录预装组件）与 `workspaces`（分配给某个用户的 JupyterLab）；`/v1/workspace-images`、`/v1/workspaces`（创建 / 启动 / 停止 / 重置密码 / 删除）。镜像 MUST 来自 `WORKSPACE_IMAGE_PREFIXES` 白名单；使用者只能看到并启停自己的。带 GPU 的 MUST 通过显存仲裁器租约创建，不得绕过；显存 1024–6144 MB 可选（启动时可改），不足 MUST 返回 409 并说明还能申请多少，不排队；Pod 固定为非 root、无特权、不挂 K8s token、模型目录只读；空闲 `WORKSPACE_IDLE_S` 秒自动停止，文件保留。JupyterLab 独立密码只返回一次，仅存哈希。 |
 | C-33 | **开发环境共用**（修订 C-32）：工作区不再指定使用者，所有 `ml-engineer` / `admin` 都可查看、启动、停止、打开；创建与删除仍仅限 `admin`。取消 JupyterLab 密码：每次启动生成随机访问令牌 `workspaces.access_key`，MUST 只由 `POST /v1/workspaces/{id}/open` 返回并写审计，列表接口不得包含。 |
+| C-34 | **平台自有的代码执行页面**：“打开”进入工作台内的 `/workspaces/:id`，由平台自己的界面编辑和运行笔记本（文件格式仍为 `.ipynb`），Pod 只提供内核与文件，不再跳转 JupyterLab。浏览器只访问平台：文件 / 会话 / 内核接口经 `/v1/workspaces/{id}/jupyter/*` 转发，执行消息经 WebSocket `/v1/workspaces/{id}/kernels/{kid}/channels` 转发（首条消息携带登录令牌）；Pod 访问令牌 MUST NOT 经这两个接口下发。同一文件共用一个内核。环境为共用，笔记本输出视为不可信内容：HTML MUST 净化，脚本不执行。 |
 
 ---
 
