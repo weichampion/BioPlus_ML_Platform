@@ -3120,6 +3120,433 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/workspaces/{workspace_id}/run-preview:
+    get:
+      tags:
+      - code-runs
+      summary: Preview
+      description: 提交前看一眼：会带上哪些文件、代码目录里 biopulse.yaml 的默认设置。
+      operationId: preview_v1_workspaces__workspace_id__run_preview_get
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace Id
+      - name: dir
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Dir
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/code-runs:
+    post:
+      tags:
+      - code-runs
+      summary: Create Run
+      operationId: create_run_v1_code_runs_post
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunBody'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - code-runs
+      summary: List Runs
+      operationId: list_runs_v1_code_runs_get
+      parameters:
+      - name: workspace_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workspace Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/code-runs/{run_id}:
+    get:
+      tags:
+      - code-runs
+      summary: Get Run
+      operationId: get_run_v1_code_runs__run_id__get
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - code-runs
+      summary: Delete Run
+      description: 连同快照、日志、结果文件一起删除；只有提交人和管理员可以。
+      operationId: delete_run_v1_code_runs__run_id__delete
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/code-runs/{run_id}/log:
+    get:
+      tags:
+      - code-runs
+      summary: Get Log
+      description: 从 offset 起的一段日志；负数 = 最后这么多字节。用返回的 offset 继续读。
+      operationId: get_log_v1_code_runs__run_id__log_get
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: -200000
+          title: Offset
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/code-runs/{run_id}/cancel:
+    post:
+      tags:
+      - code-runs
+      summary: Cancel Run
+      description: 停止运行；进程先收到 SIGTERM，有约 45 秒保存进度。已写出的日志和文件保留。
+      operationId: cancel_run_v1_code_runs__run_id__cancel_post
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/code-runs/{run_id}/download:
+    post:
+      tags:
+      - code-runs
+      summary: Download Link
+      description: 模型文件可能有几 GB，由浏览器直接下载：返回 5 分钟内有效的地址。path 为空 = 代码快照。
+      operationId: download_link_v1_code_runs__run_id__download_post
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: path
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Path
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
 components:
   schemas:
     ApiKeyBody:
@@ -3453,6 +3880,71 @@ components:
           default: ''
       type: object
       title: RollbackBody
+    RunBody:
+      properties:
+        name:
+          type: string
+          maxLength: 60
+          minLength: 1
+          title: Name
+        workspace_id:
+          type: string
+          title: Workspace Id
+        dir:
+          type: string
+          maxLength: 500
+          title: Dir
+          description: 开发环境里的代码目录，相对家目录
+          default: ''
+        from_run:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: From Run
+          description: 用这次运行的代码快照重新运行，忽略 dir
+        command:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Command
+        smoke_command:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+          title: Smoke Command
+          description: 先跑它，失败就不再正式运行
+        cpu:
+          type: integer
+          maximum: 8.0
+          minimum: 1.0
+          title: Cpu
+          default: 4
+        memory_gb:
+          type: integer
+          maximum: 16.0
+          minimum: 2.0
+          title: Memory Gb
+          default: 16
+        gpumem_mb:
+          type: integer
+          maximum: 12288.0
+          minimum: 0.0
+          title: Gpumem Mb
+          description: 0 = 不用 GPU
+          default: 6144
+        max_hours:
+          type: integer
+          maximum: 72.0
+          minimum: 1.0
+          title: Max Hours
+          default: 12
+      type: object
+      required:
+      - name
+      - workspace_id
+      - command
+      title: RunBody
     StartBody:
       properties:
         gpumem_mb:

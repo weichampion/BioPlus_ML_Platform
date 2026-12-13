@@ -1,5 +1,5 @@
 # 开发环境（SPEC §17.7 C-32）：Pod 跑在 17 号机（llmsever）的 bp-dev；家目录、示例、模型都在 17 的 /data，不占 13 的磁盘。
-# 17 上需要先有：/data/workspaces（0700）/homes（0777，各工作区用 subPath 隔离）、/data/workspaces/service（deploy/workspaces）、/data/models
+# 17 上需要先有：/data/workspaces（0700）/homes（0777，各工作区用 subPath 隔离）、/runs（属主 10001）、/data/workspaces/service（deploy/workspaces）、/data/models
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: workspace-manager, namespace: bp-dev}
@@ -91,4 +91,68 @@ metadata: {name: ocsr-api-to-workspaces, namespace: bp-online}
 spec:
   podSelector: {matchLabels: {app: ocsr-api}}
   policyTypes: [Egress]
-  egress: [{to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-dev}}}], ports: [{port: 8889}]}]
+  egress: [{to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-dev}}}], ports: [{port: 8889}, {port: 8010}]}]
+---
+# 正式运行（C-35）的快照 / 日志 / 结果
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n17-workspace-runs}
+spec:
+  capacity: {storage: 200Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: bp-dev, name: workspace-runs}
+  hostPath: {path: /data/workspaces/runs, type: Directory}
+  nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llmsever]}]}]}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: workspace-runs, namespace: bp-dev}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: bp-n17-workspace-runs
+  resources: {requests: {storage: 200Gi}}
+---
+# 只有平台后端会调用；令牌在 Secret run-store（bp-dev 与 bp-online 各一份，由 deploy.sh 首次生成）
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: run-store, namespace: bp-dev}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: run-store}}
+  template:
+    metadata: {labels: {app: run-store}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {kubernetes.io/hostname: llmsever}
+      tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: run-store
+          image: 192.168.1.17:30500/notebook/python:1.0
+          command: [python3, /opt/notebook/runstore.py]
+          env: [{name: RUNSTORE_TOKEN, valueFrom: {secretKeyRef: {name: run-store, key: TOKEN}}}]
+          ports: [{containerPort: 8010}]
+          readinessProbe: {httpGet: {path: /health, port: 8010}, periodSeconds: 5}
+          livenessProbe: {tcpSocket: {port: 8010}, periodSeconds: 20, failureThreshold: 5}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 1Gi}}
+          volumeMounts:
+            - {name: homes, mountPath: /homes, readOnly: true}
+            - {name: runs, mountPath: /runs}
+            - {name: service, mountPath: /opt/notebook, readOnly: true}
+      volumes:
+        - {name: homes, persistentVolumeClaim: {claimName: workspace-homes, readOnly: true}}
+        - {name: runs, persistentVolumeClaim: {claimName: workspace-runs}}
+        - {name: service, persistentVolumeClaim: {claimName: workspace-service, readOnly: true}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: run-store, namespace: bp-dev}
+spec:
+  selector: {app: run-store}
+  ports: [{port: 8010, targetPort: 8010}]

@@ -56,6 +56,10 @@ if ! kubectl get secret -n bp-online biopulse-secrets >/dev/null 2>&1; then
     --from-literal=MINIO_ACCESS_KEY="$ak" --from-literal=MINIO_SECRET_KEY="$sk" \
     --from-literal=INTERNAL_TOKEN="$(r)" --from-literal=AUTH_DEV_SECRET="$(r)" --from-literal=ARTIFACT_HMAC_SECRET="$(r)"
 fi
+if ! kubectl get secret -n bp-dev run-store >/dev/null 2>&1; then    # 正式运行的存储服务（C-35）
+  t=$(openssl rand -hex 24)
+  for ns in bp-dev bp-online; do kubectl create secret generic run-store -n "$ns" --from-literal=TOKEN="$t"; done
+fi
 # 编排 / 训练命名空间需要同一份连接信息；Airflow 账号、会话密钥单独生成一次
 if ! kubectl get secret -n bp-orchestration airflow-secrets >/dev/null 2>&1; then
   apw=$(openssl rand -hex 16)

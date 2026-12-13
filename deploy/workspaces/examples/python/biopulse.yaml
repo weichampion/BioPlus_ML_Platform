@@ -1,0 +1,7 @@
+# “提交正式运行”时的默认设置，提交前还可以在页面上改
+command: python -u train.py --run final --limit 2000 --epochs 2 --beams 2    # 去掉 --limit 用全部数据
+smoke: python -u train.py --run smoke --limit 40 --max-steps 4 --beams 1     # 先试跑几步，出错就不再继续
+gpumem_gb: 6
+cpu: 4
+memory_gb: 16
+max_hours: 6

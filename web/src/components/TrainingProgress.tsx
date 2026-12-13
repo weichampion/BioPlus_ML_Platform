@@ -25,8 +25,8 @@ export function fmtDuration(s: number): string {
   return `${Math.floor(s / 3600)} 小时 ${Math.round((s % 3600) / 60)} 分钟`;
 }
 
-function LineChart({ title, points, total, fmt, resumes }: {
-  title: string; points: Point[]; total: number; fmt: (v: number) => string; resumes: number[];
+export function LineChart({ title, points, total, fmt, resumes = [], unit = "步" }: {
+  title: string; points: Point[]; total: number; fmt: (v: number) => string; resumes?: number[]; unit?: string;
 }) {
   const [hover, setHover] = useState<number | null>(null);
   if (!points.length) return <Typography.Text type="secondary">{title}：等待第一个数据点</Typography.Text>;
@@ -54,7 +54,7 @@ function LineChart({ title, points, total, fmt, resumes }: {
           <text x={L - 6} y={sy(v) + 4} textAnchor="end" fontSize={11} fill={INK}>{v.toFixed(digits)}</text>
         </g>)}
         {[0, 0.5, 1].map((f) => <text key={f} x={sx(total * f)} y={H - 8} fontSize={11} fill={INK}
-          textAnchor={f === 0 ? "start" : f === 1 ? "end" : "middle"}>{Math.round(total * f)} 步</text>)}
+          textAnchor={f === 0 ? "start" : f === 1 ? "end" : "middle"}>{unit === "步" ? Math.round(total * f) : Number((total * f).toFixed(2))} {unit}</text>)}
         {resumes.map((s) => <g key={s}>
           <line x1={sx(s)} x2={sx(s)} y1={T} y2={H - B} stroke={INK} strokeDasharray="3 3" />
           <text x={sx(s) + 4} y={T + 9} fontSize={11} fill={INK}>续训</text>
@@ -70,7 +70,7 @@ function LineChart({ title, points, total, fmt, resumes }: {
       {cur && <div style={{ position: "absolute", top: 26, pointerEvents: "none", background: "#fff", border: "1px solid #d9d9d9",
         borderRadius: 6, padding: "4px 8px", fontSize: 12, whiteSpace: "nowrap", boxShadow: "0 2px 8px rgba(0,0,0,.12)",
         ...(sx(cur.x) > W / 2 ? { right: `${(1 - sx(cur.x) / W) * 100 + 2}%` } : { left: `${(sx(cur.x) / W) * 100 + 2}%` }) }}>
-        第 {cur.x} 步 · <b>{fmt(cur.y)}</b></div>}
+        {unit === "步" ? `第 ${cur.x} 步` : `${cur.x} ${unit}`} · <b>{fmt(cur.y)}</b></div>}
     </div>
   );
 }

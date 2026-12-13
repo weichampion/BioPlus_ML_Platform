@@ -1,6 +1,7 @@
 // 工作台 · 开发环境（C-32）：管理员创建、所有模型训练者共用的 JupyterLab（类似 Colab）
 import { Alert, Card, Col, Empty, Row, Space, Tag, Typography } from "antd";
 import { PageHeader } from "../components/ui";
+import { RunsTable } from "../components/runs";
 import { KIND, specText, StateTag, useWorkspaces, WorkspaceActions } from "../components/workspaces";
 
 export default function Workspaces() {
@@ -25,6 +26,7 @@ export default function Workspaces() {
           </Col>
         ))}
       </Row>
+      <Card title="正式运行" style={{ marginTop: 16 }}><RunsTable /></Card>
     </>
   );
 }

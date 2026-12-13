@@ -1,13 +1,14 @@
 // 工作台 · 开发环境 · 代码执行页面（C-34）：界面是平台的，Pod 只负责运行代码
 import { useCallback, useRef } from "react";
-import { Alert, Button, Card, Col, Empty, Modal, Result, Row, Space, Spin, Tag } from "antd";
+import { Alert, Button, Card, Col, Empty, Modal, Result, Row, Space, Spin, Tag, message } from "antd";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { PageHeader } from "../components/ui";
+import { SubmitRun } from "../components/runs";
 import { KIND, specText, StateTag, useWorkspaces, WorkspaceActions } from "../components/workspaces";
 import { FilePanel } from "../notebook/FilePanel";
 import { isNotebook } from "../notebook/files";
 import { Notebook } from "../notebook/Notebook";
-import { getSession } from "../notebook/session";
+import { getSession, saveNotebooks } from "../notebook/session";
 import { TextFile } from "../notebook/TextFile";
 import "../notebook/notebook.css";
 
@@ -30,10 +31,17 @@ export default function WorkspaceDetail() {
     if (dirty.current && to !== path) Modal.confirm({ title: "有修改还没有保存", content: "离开后这些修改会丢失。", okText: "不保存，离开", cancelText: "留下", onOk: go });
     else go();
   };
+  const ready = async () => {
+    if (dirty.current) { message.warning("当前文件有修改还没有保存，请先保存再提交", 6); return false; }
+    if (await saveNotebooks(id)) return true;
+    message.warning("笔记本还没有保存成功，请稍后再提交", 6); return false;
+  };
   return (
     <>
       <PageHeader title={<Space>{ws.name}<Tag color={KIND[ws.kind].color}>{KIND[ws.kind].label}</Tag><StateTag ws={ws} /></Space>}
-        subtitle={specText(ws)} extra={running && <WorkspaceActions ws={ws} embedded />} />
+        subtitle={specText(ws)} extra={running && <>
+          <SubmitRun ws={id} file={path} gpuMb={ws.gpumem_mb} before={ready} button={<Button type="primary">提交正式运行</Button>} />
+          <WorkspaceActions ws={ws} embedded /></>} />
       {running ? (
         <Row gutter={16} wrap={false}>
           <Col flex="250px"><FilePanel ws={id} kind={ws.kind} current={path} onOpen={open} /></Col>

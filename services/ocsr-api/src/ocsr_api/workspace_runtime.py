@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 
 SA_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
-LABEL = "biopulse.ai/workspace"
+LABEL, RUN_LABEL = "biopulse.ai/workspace", "biopulse.ai/code-run"
 LAB_PORT = 8889
 ACTIVE_LEASE = ("QUEUED", "HELD", "PREEMPTING")
 FATAL_WAIT = ("ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError",
@@ -50,10 +50,14 @@ def gpu_shortage(blocked: str, mb: int) -> str | None:
     if not holders:
         return None
     names = {"其他开发环境" if h.startswith(("lease:ws-", "notebook(")) else h.split("(")[0].removeprefix("lease:")
-             for h in holders}
+             if not h.startswith("lease:run-") else "正式运行" for h in holders}
     left = max(0, mb - int(m[1])) / 1024
     hint = f"目前最多还能申请 {int(left * 10) / 10} GB，" if left >= 1 else "目前没有可用显存，"
     return f"显存不足：申请 {mb / 1024:.1f} GB，{hint}占用者：{'、'.join(sorted(names))}"
+
+
+class StoreRejected(WorkspaceError):
+    """代码目录不能提交 / 文件不存在；message 可直接给用户看。"""
 
 
 class WorkspaceRuntime:
@@ -61,12 +65,14 @@ class WorkspaceRuntime:
     lab_transport = None                                 # 测试用：替换访问 Pod 的 HTTP 传输层
 
     def __init__(self, namespace: str, arbiter_url: str, node: str, public_host: str, *,
-                 k8s: httpx.Client | None = None, arbiter: httpx.Client | None = None, idle_s: int = 1800) -> None:
+                 k8s: httpx.Client | None = None, arbiter: httpx.Client | None = None, idle_s: int = 1800,
+                 runs: httpx.Client | None = None) -> None:
         self.ns, self.node, self.public_host, self.idle_s = namespace, node, public_host, idle_s
         self.k8s = k8s or httpx.Client(
             base_url="https://kubernetes.default.svc", verify=str(SA_DIR / "ca.crt"), timeout=10, trust_env=False)
         self.in_cluster = k8s is None
         self.arb = arbiter or httpx.Client(base_url=arbiter_url.rstrip("/"), timeout=15, trust_env=False)
+        self.runs = runs                                 # 未配置 = 不支持正式运行
 
     # ---------------------------------------------------------------- HTTP
     def _k8s(self, method: str, path: str, ok: tuple[int, ...] = (), **kw) -> dict | None:
@@ -96,12 +102,32 @@ class WorkspaceRuntime:
         env = {"HOME": "/home/dev", "USER": "dev", "SHELL": "/bin/bash", "NB_PORT": str(LAB_PORT),
                "NB_TOKEN": ws["access_key"], "NB_EXIT_WHEN_IDLE": str(self.idle_s),
                "NB_EXAMPLES": image["kind"], "OMP_NUM_THREADS": str(ws["cpu"]), "TOKENIZERS_PARALLELISM": "false"}
-        res = {"cpu": str(ws["cpu"]), "memory": f"{ws['memory_gb']}Gi"}
-        mounts = [("homes", "/home/dev", False, wid), ("models", "/data/models", True, None),
-                  ("service", "/opt/notebook", True, None)]
+        return self._pod(ws, image["image"], {LABEL: wid}, env, [("homes", "/home/dev", False, wid)], {
+            "name": "lab", "workingDir": "/home/dev", "command": ["python3", "-u", "/opt/notebook/nbserve.py"],
+            "ports": [{"name": "lab", "containerPort": LAB_PORT}, {"name": "health", "containerPort": 8000}],
+            "readinessProbe": {"httpGet": {"path": "/health", "port": 8000}, "periodSeconds": 5,
+                               "timeoutSeconds": 3, "failureThreshold": 6}})
+
+    def run_template(self, run: dict) -> dict:
+        """正式运行（C-35）：代码和依赖来自快照；开发环境的文件只读可见，供按绝对路径读数据。"""
+        env = {"HOME": "/home/dev", "USER": "dev", "PYTHONUNBUFFERED": "1", "PYTHONUSERBASE": "/job/site",
+               "PATH": "/job/site/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+               "XDG_CACHE_HOME": "/tmp/cache", "HF_HOME": "/tmp/hf", "MPLCONFIGDIR": "/tmp/mpl", "MPLBACKEND": "Agg",  # noqa: S108
+               "IPYTHONDIR": "/tmp/ipython", "OMP_NUM_THREADS": str(run["cpu"]), "TOKENIZERS_PARALLELISM": "false",  # noqa: S108
+               "RUN_COMMAND": run["command"], "RUN_SMOKE": run["smoke_command"] or "",
+               "RUN_MAX_SECONDS": str(run["max_hours"] * 3600)}
+        rid = run["run_id"]
+        return self._pod(run, run["image"], {RUN_LABEL: rid}, env,
+                         [("homes", "/home/dev", True, run["workspace_id"]), ("runs", "/job", False, f"{rid}/job")],
+                         {"name": "run", "workingDir": "/job/work",
+                          "command": ["python3", "-u", "/opt/notebook/runjob.py"]})
+
+    def _pod(self, spec: dict, image: str, labels: dict, env: dict, data: list, container: dict) -> dict:
+        res = {"cpu": str(spec["cpu"]), "memory": f"{spec['memory_gb']}Gi"}
+        mounts = [*data, ("models", "/data/models", True, None), ("service", "/opt/notebook", True, None)]
         return {
-            "metadata": {"labels": {"app": "workspace", LABEL: wid, "biopulse.ai/tenant": "shared-dev",
-                                    "biopulse.ai/workload": "workspace"}},
+            "metadata": {"labels": {"app": "code-run" if RUN_LABEL in labels else "workspace", **labels,
+                                    "biopulse.ai/tenant": "shared-dev", "biopulse.ai/workload": "workspace"}},
             "spec": {
                 "restartPolicy": "Never", "enableServiceLinks": False, "automountServiceAccountToken": False,
                 "terminationGracePeriodSeconds": 60, "nodeSelector": {"kubernetes.io/hostname": self.node},
@@ -110,16 +136,11 @@ class WorkspaceRuntime:
                 "securityContext": {"runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001,
                                     "seccompProfile": {"type": "RuntimeDefault"}},
                 "containers": [{
-                    "name": "lab", "image": image["image"], "imagePullPolicy": "IfNotPresent",
-                    "workingDir": "/home/dev",
-                    "command": ["python3", "-u", "/opt/notebook/nbserve.py"],
+                    **container, "image": image, "imagePullPolicy": "IfNotPresent",
                     "env": [{"name": k, "value": v} for k, v in env.items()],
-                    "ports": [{"name": "lab", "containerPort": LAB_PORT}, {"name": "health", "containerPort": 8000}],
-                    "readinessProbe": {"httpGet": {"path": "/health", "port": 8000}, "periodSeconds": 5,
-                                       "timeoutSeconds": 3, "failureThreshold": 6},
                     "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}},
                     # 内存按一半预留：开发环境多数时间用不满
-                    "resources": {"requests": {"cpu": res["cpu"], "memory": f"{max(1, ws['memory_gb'] // 2)}Gi"},
+                    "resources": {"requests": {"cpu": res["cpu"], "memory": f"{max(1, spec['memory_gb'] // 2)}Gi"},
                                   "limits": res},
                     "volumeMounts": [{"name": n, "mountPath": m, "readOnly": ro, **({"subPath": sp} if sp else {})}
                                      for n, m, ro, sp in mounts]
@@ -151,23 +172,27 @@ class WorkspaceRuntime:
         if self.states().get(wid, {}).get("state") in ("running", "starting", "queued"):
             return False
         self._require_quota(ws)
-        if ws["gpumem_mb"]:
-            # 低于使用中的常驻开发环境、高于语音合成；不可抢占：不能把开发者写到一半的内核杀掉
-            lease = self._arb("POST", "/v1/leases", json={
-                "holder": wid, "tenant": ws["tenant"], "priority": "training-hpo", "gpumem_mb": ws["gpumem_mb"],
-                "node": self.node, "namespace": self.ns, "pod_template": tpl, "grace_sec": 60, "preemptible": False,
-                "resubmit_on_preempt": False, "note": f"workspace {ws['name']}"})
+        # 低于使用中的常驻开发环境、高于语音合成；不可抢占：不能把开发者写到一半的内核杀掉
+        lease = self._submit(wid, ws, tpl, LABEL, f"workspace {ws['name']}")
+        if lease:
             self._require_gpu(lease, ws["gpumem_mb"])
-            return True
+        return True
+
+    def _submit(self, name: str, spec: dict, tpl: dict, label: str, note: str) -> dict | None:
+        """要 GPU：交给仲裁器排队和建 Job，返回租约；不要 GPU：直接建 Job。"""
+        if spec["gpumem_mb"]:
+            return self._arb("POST", "/v1/leases", json={
+                "holder": name, "tenant": spec["tenant"], "priority": "training-hpo", "gpumem_mb": spec["gpumem_mb"],
+                "node": self.node, "namespace": self.ns, "pod_template": tpl, "grace_sec": 60, "preemptible": False,
+                "resubmit_on_preempt": False, "note": note})
         jobs = f"/apis/batch/v1/namespaces/{self.ns}/jobs"
-        old = self._k8s("GET", f"{jobs}/{wid}", ok=(404,))
-        if old:
-            self._k8s("DELETE", f"{jobs}/{wid}", ok=(404,), json={"propagationPolicy": "Background"})
+        if self._k8s("GET", f"{jobs}/{name}", ok=(404,)):
+            self._k8s("DELETE", f"{jobs}/{name}", ok=(404,), json={"propagationPolicy": "Background"})
         tpl["spec"]["priorityClassName"] = "dev"
         self._k8s("POST", jobs, json={
-            "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": wid, "labels": {LABEL: wid}},
+            "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": name, "labels": {label: name}},
             "spec": {"backoffLimit": 0, "ttlSecondsAfterFinished": 600, "template": tpl}})
-        return True
+        return None
 
     def _require_quota(self, ws: dict) -> None:
         """CPU / 内存配额不足时，K8s 只会让 Job 一直建不出 Pod；提前算清楚并报错。"""
@@ -212,6 +237,54 @@ class WorkspaceRuntime:
     def _leases(self) -> list[dict]:
         return self._arb("GET", "/v1/leases").get("items", [])
 
+    # ---------------------------------------------------------------- 正式运行（C-35）
+    def start_run(self, run: dict) -> None:
+        """显存不够时由仲裁器排队，不报错；CPU / 内存配额不够则直接报错。"""
+        self._require_quota(run)
+        self._submit(run["run_id"], run, self.run_template(run), RUN_LABEL, f"code run {run['name']}")
+
+    def run_state(self, run: dict) -> tuple[str, str]:
+        """(queued | starting | running | gone, 说明)；gone = 集群里已经没有这个运行"""
+        rid, reason = run["run_id"], ""
+        if run["gpumem_mb"]:
+            mine = [x for x in self._leases() if x["holder"] == rid]
+            lease = max(mine, key=lambda x: x.get("created_at") or 0, default=None)
+            if lease and lease["state"] == "QUEUED":
+                why = gpu_shortage(str(lease.get("blocked") or ""), run["gpumem_mb"])
+                return "queued", why or "正在腾出显存，请稍候"
+            if lease and lease["state"] not in ACTIVE_LEASE:
+                reason = str(lease.get("end_reason") or "")
+        pods = self._k8s("GET", f"/api/v1/namespaces/{self.ns}/pods", params={"labelSelector": f"{RUN_LABEL}={rid}"})
+        for pod in (pods or {}).get("items", []):
+            st = pod.get("status", {})
+            cs = ((st.get("containerStatuses") or [{}])[0].get("state")) or {}
+            if st.get("phase") in ("Succeeded", "Failed"):
+                if (cs.get("terminated") or {}).get("reason") == "OOMKilled":
+                    return "gone", "内存不足，进程被系统结束：请提交时多申请一些内存"
+                return "gone", st.get("message") or "Pod 异常退出"
+            if cs.get("running"):
+                return "running", ""
+            wait = cs.get("waiting") or {}
+            if wait.get("reason") in FATAL_WAIT:
+                return "starting", f"{wait['reason']}：{wait.get('message', '')[:200]}"
+            return "starting", "正在拉取镜像或启动"
+        if reason or (run["gpumem_mb"] and lease is None):
+            return "gone", f"Pod 没有正常运行：{reason or '显存租约已失效'}"
+        if run["gpumem_mb"] or self._k8s("GET", f"/apis/batch/v1/namespaces/{self.ns}/jobs/{rid}", ok=(404,)):
+            return "starting", "正在创建 Pod"
+        return "gone", "Pod 已不存在"
+
+    def store(self, method: str, path: str, **kw) -> dict:
+        """17 号机上的快照 / 日志 / 结果服务（deploy/workspaces/runstore.py）"""
+        try:
+            r = self.runs.request(method, path, **kw)
+        except httpx.HTTPError as exc:
+            raise WorkspaceError(f"运行存储服务不可用：{type(exc).__name__}") from exc
+        if r.status_code >= 400:
+            msg = r.json().get("message", "") if "json" in r.headers.get("content-type", "") else ""
+            raise (StoreRejected if r.status_code in (404, 409, 422) else WorkspaceError)(msg or "运行存储服务出错")
+        return r.json()
+
     # ---------------------------------------------------------------- 状态
     def states(self) -> dict[str, dict]:
         """workspace_id → {state, detail}；不在返回里的就是已停止。"""
@@ -253,5 +326,9 @@ def runtime_from_env() -> WorkspaceRuntime | None:
     ns = os.environ.get("WORKSPACE_NAMESPACE", "").strip()
     if not ns:
         return None
+    url, token = os.environ.get("RUNSTORE_URL", "").strip(), os.environ.get("RUNSTORE_TOKEN", "")
+    runs = httpx.Client(base_url=url, headers={"Authorization": f"Bearer {token}"}, trust_env=False,
+                        timeout=httpx.Timeout(50, connect=4)) if url and token else None   # 冻结大目录要几十秒
     return WorkspaceRuntime(ns, os.environ["GPU_ARBITER_URL"], os.environ["WORKSPACE_NODE"],
-                            os.environ["WORKSPACE_PUBLIC_HOST"], idle_s=int(os.environ.get("WORKSPACE_IDLE_S", "1800")))
+                            os.environ["WORKSPACE_PUBLIC_HOST"], idle_s=int(os.environ.get("WORKSPACE_IDLE_S", "1800")),
+                            runs=runs)

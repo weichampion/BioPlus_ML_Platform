@@ -52,6 +52,7 @@ const DETAIL: { re: RegExp; parent: string; label: string }[] = [
   { re: /^\/trainings\/(.+)/, parent: "/jobs", label: "训练任务" },
   { re: /^\/review\/(.+)/, parent: "/queue", label: "复核" },
   { re: /^\/workspaces\/(.+)/, parent: "/workspaces", label: "写代码" },
+  { re: /^\/runs\/(.+)/, parent: "/workspaces", label: "正式运行" },
   { re: /^\/new/, parent: "", label: "新建任务" },
 ];
 

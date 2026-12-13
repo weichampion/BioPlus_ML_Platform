@@ -199,3 +199,14 @@ export interface WorkspaceImage { image_id: string; name: string; kind: Workspac
 export interface Workspace { workspace_id: string; name: string; image_name: string; kind: WorkspaceKind;
   cpu: number; memory_gb: number; gpumem_mb: number; created_at: string; started_at: string | null;
   state: "running" | "starting" | "queued" | "stopping" | "stopped" | "failed" | "unknown"; detail: string }
+
+// 正式运行（C-35）
+export type CodeRunStatus = "queued" | "running" | "succeeded" | "failed" | "canceled";
+export interface CodeRun { run_id: string; name: string; workspace_id: string; workspace_name: string; from_run: string | null; source_dir: string; image: string;
+  command: string; smoke_command: string | null; cpu: number; memory_gb: number; gpumem_mb: number; max_hours: number; status: CodeRunStatus; reason: string | null;
+  code: { sha256: string; files: number; bytes: number; skipped: string[]; skipped_links: string[] }; metrics: Record<string, number> | null;
+  created_by: string; created_at: string; started_at: string | null; finished_at: string | null;
+  phase?: string; phase_detail?: string; progress?: { done: number; total: number } | null }
+export interface CodeRunDetail extends CodeRun { points: Record<string, number>[]; files: { path: string; size: number; mtime: number }[]; files_total: number; failed_at: string | null; store_ok: boolean }
+export interface RunPreview { files: number; bytes: number; max_bytes: number; skipped: string[]; skipped_links: string[]; entries: string[]; requirements: boolean;
+  config: { command?: string; smoke?: string; gpumem_gb?: number; cpu?: number; memory_gb?: number; max_hours?: number } }

@@ -17,6 +17,7 @@ import Releases from "./pages/Releases";
 import Resources from "./pages/Resources";
 import Review from "./pages/Review";
 import Tasks from "./pages/Tasks";
+import RunDetail from "./pages/RunDetail";
 import Workspaces from "./pages/Workspaces";
 import TrainingDetail from "./pages/TrainingDetail";
 import Overview from "./pages/admin/Overview";
@@ -47,6 +48,7 @@ export default function App() {
         <Route path="/datasets" element={<Datasets />} />
         <Route path="/taskspecs" element={<Tasks />} />
         <Route path="/workspaces" element={<Workspaces />} />
+        <Route path="/runs/:id" element={<RunDetail />} />
         <Route path="/workspaces/:id" element={<Suspense fallback={<Spin />}><WorkspaceDetail /></Suspense>} />
       </Route>
       <Route path="/admin" element={<ConsoleShell />}>

@@ -322,6 +322,12 @@ export async function closeSession(ws: string, path: string, { saveFirst = true,
     await Promise.all(all.filter((x) => x.path === path).map((x) => jupyter(ws, `sessions/${x.id}`, "DELETE")));
   }
 }
+/** 提交正式运行前先把打开的笔记本存盘；false = 有没存上的 */
+export async function saveNotebooks(ws: string): Promise<boolean> {
+  const mine = [...open].filter(([k]) => k.startsWith(`${ws}\n`)).map(([, v]) => v);
+  for (const v of mine) if (v.loaded && v.save !== "saved") await v.store();
+  return mine.every((v) => !v.loaded || v.save === "saved");
+}
 window.addEventListener("pagehide", () => open.forEach((s) => s.snapshot()));
 window.addEventListener("beforeunload", (e) => { if ([...open.values()].some((s) => s.save !== "saved")) e.preventDefault(); });
 

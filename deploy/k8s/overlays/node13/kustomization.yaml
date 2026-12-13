@@ -34,7 +34,11 @@ patches:
   # 开发环境（C-32）：GPU 个数只是切片数（每个至少 1GB，最多 6 个），显存总量由仲裁器控制
   - target: {kind: ResourceQuota, name: quota, namespace: bp-dev}
     patch: |-
-      - {op: replace, path: /spec/hard/limits.memory, value: 40Gi}
+      # 两个开发环境 + 两个正式运行（C-35）+ run-store
+      - {op: replace, path: /spec/hard/requests.cpu, value: "17"}
+      - {op: replace, path: /spec/hard/limits.cpu, value: "17"}
+      - {op: replace, path: /spec/hard/requests.memory, value: 33Gi}
+      - {op: replace, path: /spec/hard/limits.memory, value: 65Gi}
       - {op: replace, path: /spec/hard/requests.nvidia.com~1gpu, value: "6"}
   # 不低于 17 号机的弹性显存（19176MB），让仲裁器成为唯一的显存关口，报错才清楚
   - target: {kind: ResourceQuota, name: hami-slices, namespace: bp-dev}
@@ -91,6 +95,9 @@ patches:
                   - {name: WORKSPACE_PUBLIC_HOST, value: 192.168.1.17}
                   - {name: WORKSPACE_IMAGE_PREFIXES, value: "192.168.1.17:30500/notebook/"}
                   - {name: GPU_ARBITER_URL, value: "http://llm-router-n13.llm-serving:18000"}
+                  # 正式运行（C-35）：代码快照、日志、结果由 17 号机上的 run-store 保存
+                  - {name: RUNSTORE_URL, value: "http://run-store.bp-dev:8010"}
+                  - {name: RUNSTORE_TOKEN, valueFrom: {secretKeyRef: {name: run-store, key: TOKEN, optional: true}}}
                 # 启动时要同步加载已发布模型，给足时间再做存活检查
                 startupProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 3, failureThreshold: 60}
                 volumeMounts: [{name: model-registry, mountPath: /models, readOnly: true}]
