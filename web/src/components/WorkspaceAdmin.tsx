@@ -99,7 +99,7 @@ export function WorkspaceAdmin() {
             <Form.Item name="gpu" label="使用 GPU" valuePropName="checked"><Switch /></Form.Item>
             {gpu && <Form.Item name="gpu_gb" label="显存（GB）" initialValue={6} rules={[{ required: true, message: "请填写显存" }]}><GpuInput /></Form.Item>}
           </Space>
-          <Alert type="info" showIcon message="显存可填 1–6 GB，所有开发环境合计约 6.5 GB；不够时会直接提示，不排队。使用 GPU 期间 17 号机的语音合成会暂停。" />
+          <Alert type="info" showIcon message="显存可填 1–6 GB；不够时会直接提示还能申请多少，不排队。显存紧张时，17 号机上空闲的按需模型和语音合成会自动让出。" />
         </Form>
       </Modal>
       <Modal title="添加镜像" open={dlg === "image"} onCancel={() => setDlg(null)} footer={null} destroyOnClose>

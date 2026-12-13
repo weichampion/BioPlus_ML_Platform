@@ -36,6 +36,10 @@ patches:
     patch: |-
       - {op: replace, path: /spec/hard/limits.memory, value: 40Gi}
       - {op: replace, path: /spec/hard/requests.nvidia.com~1gpu, value: "6"}
+  # 不低于 17 号机的弹性显存（19176MB），让仲裁器成为唯一的显存关口，报错才清楚
+  - target: {kind: ResourceQuota, name: hami-slices, namespace: bp-dev}
+    patch: |-
+      - {op: replace, path: /spec/hard/requests.nvidia.com~1gpumem, value: "19456"}
   # 五个命名空间各有一份 biopulse-config（训练 / 编排 / 在线），必须指向同一套 PG / Redis / S3
   - target: {kind: ConfigMap, name: biopulse-config}
     patch: |-
