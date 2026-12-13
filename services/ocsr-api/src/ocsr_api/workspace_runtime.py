@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import os
+import re
+import time
 from pathlib import Path
 
 import httpx
@@ -25,7 +27,30 @@ class WorkspaceError(RuntimeError):
     """集群或仲裁器拒绝了请求；message 可直接给管理员看。"""
 
 
+class GpuShortage(WorkspaceError):
+    """显存不够，且占用者不会马上让出。"""
+
+
+def gpu_shortage(blocked: str, mb: int) -> str | None:
+    """仲裁器的排队原因 → 给用户看的“显存不足”；None = 正在腾出显存，等一下就有。
+
+    刚启动（驻留保护 20s）或还在启动中的空闲模型很快会被回收，不算不足。
+    """
+    m = re.search(r"缺 (\d+)MB；不可回收: (.*)", blocked)
+    if not m:
+        return None
+    holders = [h for h in m[2].split(", ") if h != "无" and "驻留<" not in h]
+    if not holders:
+        return None
+    names = {"其他开发环境" if h.startswith(("lease:ws-", "notebook(")) else h.split("(")[0].removeprefix("lease:")
+             for h in holders}
+    left = max(0, mb - int(m[1])) / 1024
+    hint = f"目前最多还能申请 {int(left * 10) / 10} GB，" if left >= 1 else "目前没有可用显存，"
+    return f"显存不足：申请 {mb / 1024:.1f} GB，{hint}占用者：{'、'.join(sorted(names))}"
+
+
 class WorkspaceRuntime:
+    poll_s = 0.7
     def __init__(self, namespace: str, arbiter_url: str, node: str, public_host: str, *,
                  k8s: httpx.Client | None = None, arbiter: httpx.Client | None = None, idle_s: int = 1800) -> None:
         self.ns, self.node, self.public_host, self.idle_s = namespace, node, public_host, idle_s
@@ -111,10 +136,11 @@ class WorkspaceRuntime:
         wid, tpl = ws["workspace_id"], self.pod_template(ws, image)
         if ws["gpumem_mb"]:
             # 低于使用中的常驻开发环境、高于语音合成；不可抢占：不能把开发者写到一半的内核杀掉
-            self._arb("POST", "/v1/leases", json={
+            lease = self._arb("POST", "/v1/leases", json={
                 "holder": wid, "tenant": ws["tenant"], "priority": "training-hpo", "gpumem_mb": ws["gpumem_mb"],
                 "node": self.node, "namespace": self.ns, "pod_template": tpl, "grace_sec": 60, "preemptible": False,
                 "resubmit_on_preempt": False, "note": f"workspace {ws['name']} ({ws['owner']})"})
+            self._require_gpu(lease, ws["gpumem_mb"])
             return
         jobs = f"/apis/batch/v1/namespaces/{self.ns}/jobs"
         old = self._k8s("GET", f"{jobs}/{wid}", ok=(404,))
@@ -127,6 +153,20 @@ class WorkspaceRuntime:
             "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": wid, "labels": {LABEL: wid}},
             "spec": {"backoffLimit": 0, "ttlSecondsAfterFinished": 600, "template": tpl}})
 
+    def _require_gpu(self, lease: dict, mb: int) -> None:
+        """显存不足时撤回申请并报错，不排队；连续两次都不足才算，避开仲裁器调度的瞬间状态。"""
+        short = 0
+        for _ in range(8):
+            if lease["state"] != "QUEUED":
+                return
+            why = gpu_shortage(str(lease.get("blocked") or ""), mb)
+            short = short + 1 if why else 0
+            if why and short >= 2:
+                self._arb("DELETE", f"/v1/leases/{lease['lease_id']}")
+                raise GpuShortage(why)
+            time.sleep(self.poll_s)
+            lease = self._arb("GET", f"/v1/leases/{lease['lease_id']}")
+
     def stop(self, wid: str) -> None:
         for lease in self._leases():
             if lease["holder"] == wid and lease["state"] in ACTIVE_LEASE:
@@ -136,8 +176,8 @@ class WorkspaceRuntime:
 
     def delete(self, wid: str) -> None:
         """删除 Pod 和访问入口；用户文件保留在磁盘上，由管理员另行清理。"""
-        self.stop(wid)
         self._k8s("DELETE", f"/api/v1/namespaces/{self.ns}/services/{wid}", ok=(404,))
+        self.stop(wid)
 
     def _leases(self) -> list[dict]:
         return self._arb("GET", "/v1/leases").get("items", [])
@@ -151,7 +191,7 @@ class WorkspaceRuntime:
             latest[lease["holder"]] = lease
         for wid, lease in latest.items():
             if lease["state"] == "QUEUED":
-                out[wid] = {"state": "queued", "detail": str(lease.get("blocked") or "等待显存")}
+                out[wid] = {"state": "queued", "detail": "正在腾出显存，请稍候"}
             elif lease["state"] in ACTIVE_LEASE:
                 out[wid] = {"state": "starting", "detail": "正在创建 Pod"}
             elif lease.get("end_reason") not in (None, "completed", "released", "job_deleted"):

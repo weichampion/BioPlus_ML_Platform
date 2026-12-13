@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import secrets
@@ -23,11 +24,12 @@ from sqlalchemy.exc import IntegrityError
 from ..auth import Principal, require
 from ..deps import get_state, principal
 from ..state import AppState
-from ..workspace_runtime import WorkspaceError
+from ..workspace_runtime import GpuShortage, WorkspaceError
 
 router = APIRouter(tags=["workspaces"])
 ADMIN, VIEW = ("admin",), ("admin", "sre")
 USERS = ("ml-engineer", "admin")
+GPU_MIN_MB, GPU_MAX_MB = 1024, 6144          # 低于 1 GB 连 CUDA 环境加一个小模型都放不下
 
 
 def image_prefixes() -> tuple[str, ...]:
@@ -60,7 +62,12 @@ class WorkspaceBody(BaseModel):
     image_id: str
     cpu: int = Field(default=4, ge=1, le=8)
     memory_gb: int = Field(default=16, ge=2, le=16)
-    gpumem_mb: int = Field(default=6144, ge=0, le=6600)
+    gpumem_mb: int = Field(default=GPU_MAX_MB, ge=0, le=GPU_MAX_MB, description="0 = 不用 GPU，否则 1024–6144")
+
+
+class StartBody(BaseModel):
+    gpumem_mb: int | None = Field(default=None, ge=GPU_MIN_MB, le=GPU_MAX_MB,
+                                  description="改用这么多显存启动；不传 = 不变")
 
 
 def _runtime(st: AppState):
@@ -72,6 +79,8 @@ def _runtime(st: AppState):
 def _call(fn, *args):
     try:
         return fn(*args)
+    except GpuShortage as exc:
+        raise ApiError("conflict", str(exc), details={"reason": str(exc)}) from exc
     except WorkspaceError as exc:
         raise ApiError("dependency_unavailable", str(exc), details={"reason": str(exc)}) from exc
 
@@ -175,6 +184,8 @@ def list_workspaces(all: bool = False, p: Principal = Depends(principal), st: Ap
 def create_workspace(body: WorkspaceBody, p: Principal = Depends(principal), st: AppState = Depends(get_state)):
     require(p, *ADMIN)
     _runtime(st)
+    if 0 < body.gpumem_mb < GPU_MIN_MB:
+        raise ApiError("validation_failed", f"gpumem_mb must be 0 or {GPU_MIN_MB}-{GPU_MAX_MB}")
     image = _image(st, body.image_id)
     if not image["enabled"]:
         raise ApiError("validation_failed", "image is disabled")
@@ -191,7 +202,9 @@ def create_workspace(body: WorkspaceBody, p: Principal = Depends(principal), st:
                     detail=body.model_dump())
     try:
         _start(st, ws, image)
-    except ApiError:                                     # 集群拒绝：不留下一个永远起不来的记录
+    except ApiError:                                     # 集群拒绝 / 显存不足：不留下起不来的记录和访问入口
+        with contextlib.suppress(WorkspaceError):
+            st.workspace_runtime.delete(wid)
         with st.engine.begin() as conn:
             conn.execute(update(workspaces).where(workspaces.c.workspace_id == wid).values(deleted_at=utcnow()))
         raise
@@ -199,8 +212,21 @@ def create_workspace(body: WorkspaceBody, p: Principal = Depends(principal), st:
 
 
 @router.post("/v1/workspaces/{workspace_id}/start", status_code=202)
-def start_workspace(workspace_id: str, p: Principal = Depends(principal), st: AppState = Depends(get_state)):
+def start_workspace(workspace_id: str, body: StartBody | None = None, p: Principal = Depends(principal),
+                    st: AppState = Depends(get_state)):
+    """带 GPU 的工作区启动时可以改显存大小（已在运行的不受影响）；显存不足返回 409，不排队。"""
     ws = _get(st, workspace_id, p, *ADMIN)
+    if body and body.gpumem_mb and body.gpumem_mb != ws["gpumem_mb"]:
+        if not ws["gpumem_mb"]:
+            raise ApiError("validation_failed", "this workspace was created without a GPU")
+        state = _call(_runtime(st).states).get(workspace_id, {}).get("state", "stopped")
+        if state not in ("stopped", "failed"):
+            raise ApiError("conflict", "stop the workspace first",
+                           details={"reason": "请先停止开发环境，再改显存"})
+        ws["gpumem_mb"] = body.gpumem_mb
+        with st.engine.begin() as conn:
+            conn.execute(update(workspaces).where(workspaces.c.workspace_id == workspace_id)
+                         .values(gpumem_mb=body.gpumem_mb))
     _start(st, ws, _image(st, ws["image_id"]))
     _audit(st, p, "workspace.start", workspace_id)
     return {"workspace_id": workspace_id}

@@ -5,7 +5,7 @@ import json
 
 import httpx
 import pytest
-from ocsr_api.workspace_runtime import LABEL, WorkspaceRuntime
+from ocsr_api.workspace_runtime import LABEL, WorkspaceRuntime, gpu_shortage
 
 REG = "reg.local/notebook/"
 
@@ -15,6 +15,7 @@ class Cluster:
 
     def __init__(self):
         self.jobs, self.svcs, self.leases, self.pods, self.reject = {}, {}, [], [], None
+        self.blocked = "回收 model:tts"                    # 默认：正在腾出显存
 
     def k8s(self, req):
         kind, _, name = req.url.path.partition("/bp-dev/")[2].partition("/")
@@ -35,13 +36,14 @@ class Cluster:
             return httpx.Response(400, text=self.reject)
         if req.method == "POST":
             self.leases.append({**json.loads(req.content), "lease_id": f"ls-{len(self.leases)}", "state": "QUEUED",
-                                "created_at": len(self.leases), "blocked": "缺 100MB"})
+                                "created_at": len(self.leases), "blocked": self.blocked})
             return httpx.Response(200, json=self.leases[-1])
         if req.method == "DELETE":
             lease = next(x for x in self.leases if req.url.path.endswith(x["lease_id"]))
             lease.update(state="ENDED", end_reason="released")
             return httpx.Response(200, json=lease)
-        return httpx.Response(200, json={"items": self.leases})
+        one = [x for x in self.leases if req.url.path.endswith(x["lease_id"])]
+        return httpx.Response(200, json=one[0] if one else {"items": self.leases})
 
 
 @pytest.fixture
@@ -52,6 +54,7 @@ def env(api, monkeypatch):
         "bp-dev", "http://arb", "node-b", "10.0.0.9",
         k8s=httpx.Client(base_url="http://k8s", transport=httpx.MockTransport(cl.k8s)),
         arbiter=httpx.Client(base_url="http://arb", transport=httpx.MockTransport(cl.arb)))
+    api.state.workspace_runtime.poll_s = 0
     admin = api.token(roles=["admin"], sub="boss")
     img = {k: api.client.post("/v1/workspace-images", headers=admin,
                               json={"name": k, "kind": k, "image": f"{REG}{k}:1.0"}).json()["image_id"]
@@ -80,7 +83,7 @@ def test_gpu_workspace_goes_through_arbiter_with_locked_down_pod(env):
     assert next(m for m in ct["volumeMounts"] if m["name"] == "homes")["subPath"] == wid     # 各用各的目录
 
     row = api.client.get("/v1/workspaces?all=true", headers=admin).json()["items"][0]
-    assert row["state"] == "queued" and "100MB" in row["detail"] and row["url"] == "http://10.0.0.9:31000/lab"
+    assert row["state"] == "queued" and row["url"] == "http://10.0.0.9:31000/lab"
     assert pw not in json.dumps(row) and "password_hash" not in row and pw not in json.dumps(lease)
 
 
@@ -148,3 +151,42 @@ def test_cluster_rejection_is_reported_and_leaves_no_record(env):
     assert r.status_code == 503 and "弹性预算" in r.json()["details"]["reason"]
     cl.reject = None
     assert api.client.get("/v1/workspaces?all=true", headers=admin).json()["items"] == []
+    assert cl.svcs == {}
+
+
+def test_gpu_memory_is_selectable_and_shortage_is_an_error_not_a_queue(env):
+    api, cl, admin, img = env
+    body = {"name": "a", "owner": "alice", "image_id": img["python"]}
+
+    def create(mb):
+        return api.client.post("/v1/workspaces", headers=admin, json={**body, "gpumem_mb": mb})
+
+    assert [create(mb).status_code for mb in (512, 6145)] == [422, 422]
+    wid = create(2560).json()["workspace_id"]
+    assert cl.leases[-1]["gpumem_mb"] == 2560
+    cl.blocked = "17: 缺 2048MB；不可回收: lease:ws-1234(优先级≥请求)"
+    r = create(6144)
+    assert r.status_code == 409
+    assert r.json()["details"]["reason"] == "显存不足：申请 6.0 GB，目前最多还能申请 4.0 GB，占用者：其他开发环境"
+    assert cl.leases[-1]["state"] == "ENDED" and list(cl.svcs) == [wid]           # 撤回申请，不留入口
+    assert len(api.client.get("/v1/workspaces?all=true", headers=admin).json()["items"]) == 1
+
+    alice = api.token(sub="alice", roles=["ml-engineer"])
+    start = f"/v1/workspaces/{wid}/start"
+    assert api.client.post(start, headers=alice, json={"gpumem_mb": 1024}).status_code == 409    # 还没停止
+    api.client.post(f"/v1/workspaces/{wid}/stop", headers=alice)
+    r = api.client.post(start, headers=alice, json={"gpumem_mb": 4096})
+    assert r.status_code == 409 and "申请 4.0 GB" in r.json()["details"]["reason"]
+    cl.blocked = "回收 model:tts"
+    assert api.client.post(start, headers=alice, json={"gpumem_mb": 1536}).status_code == 202    # 改小后成功，环境还在
+    assert cl.leases[-1]["gpumem_mb"] == 1536
+
+
+@pytest.mark.parametrize(("blocked", "short"), [
+    ("17: 缺 5612MB；不可回收: notebook(优先级更高且空闲<120s)", True),
+    ("17: 缺 100MB；不可回收: qwen3-tts(inflight=1)", True),
+    ("17: 缺 100MB；不可回收: qwen3-tts(驻留<20s)", False),
+    ("17: 缺 100MB；不可回收: 无", False),
+    ("17: 等待正在释放的显存", False), ("", False)])
+def test_gpu_shortage_ignores_transient_states(blocked, short):
+    assert bool(gpu_shortage(blocked, 6144)) is short

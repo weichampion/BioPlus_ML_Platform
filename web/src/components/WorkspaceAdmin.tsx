@@ -6,11 +6,10 @@ import { api } from "../api/client";
 import type { TenantRow, Workspace, WorkspaceImage, WorkspaceKind } from "../api/views";
 import { hasRole, useAuth } from "../auth";
 import { PageHeader } from "./ui";
-import { KIND, showPassword, specText, StateTag, useWorkspaces, WorkspaceActions, workspaceError } from "./workspaces";
+import { GpuInput, KIND, showPassword, specText, StateTag, useWorkspaces, WorkspaceActions, workspaceError } from "./workspaces";
 
 const KIND_OPTIONS = (Object.keys(KIND) as WorkspaceKind[]).map((k) => ({ value: k, label: KIND[k].label }));
-const GPU_OPTIONS = [{ value: 0, label: "不使用 GPU" }, { value: 6144, label: "6 GB 显存" }];
-interface NewWorkspace { name: string; owner: string; tenant: string; kind: WorkspaceKind; image_id: string; cpu: number; memory_gb: number; gpumem_mb: number }
+interface NewWorkspace { name: string; owner: string; tenant: string; kind: WorkspaceKind; image_id: string; cpu: number; memory_gb: number; gpu: boolean; gpu_gb: number }
 interface NewImage { name: string; kind: WorkspaceKind; image: string; description?: string; components?: string[] }
 
 export function WorkspaceAdmin() {
@@ -26,6 +25,7 @@ export function WorkspaceAdmin() {
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm<NewWorkspace>();
   const kind = Form.useWatch("kind", form) ?? "python";
+  const gpu = Form.useWatch("gpu", form);
   const usable = (k: WorkspaceKind) => (images.data?.items ?? []).filter((i) => i.enabled && i.kind === k);
 
   async function run(fn: () => Promise<void>) {
@@ -37,13 +37,14 @@ export function WorkspaceAdmin() {
     }
   }
   const pickKind = (k: WorkspaceKind) => form.setFieldsValue({ image_id: usable(k)[0]?.image_id,
-    ...(k === "java" ? { gpumem_mb: 0, cpu: 2, memory_gb: 4 } : { gpumem_mb: 6144, cpu: 4, memory_gb: 16 }) });
+    ...(k === "java" ? { gpu: false, cpu: 2, memory_gb: 4 } : { gpu: true, gpu_gb: 6, cpu: 4, memory_gb: 16 }) });
   function openCreate() {
     setDlg("workspace");
     form.setFieldsValue({ kind: "python", tenant: activeTenant ?? claims?.tenant });
     pickKind("python");
   }
-  const create = ({ kind: _kind, ...body }: NewWorkspace) => run(async () => {
+  const create = ({ kind: _kind, gpu: useGpu, gpu_gb, ...v }: NewWorkspace) => run(async () => {
+    const body = { ...v, gpumem_mb: useGpu ? Math.round(gpu_gb * 1024) : 0 };
     const r = (await api.POST("/v1/workspaces", { body })).data as { password: string };
     setDlg(null);
     form.resetFields();
@@ -109,9 +110,10 @@ export function WorkspaceAdmin() {
           <Space align="start">
             <Form.Item name="cpu" label="CPU（核）"><InputNumber min={1} max={8} /></Form.Item>
             <Form.Item name="memory_gb" label="内存（GB）"><InputNumber min={2} max={16} /></Form.Item>
-            <Form.Item name="gpumem_mb" label="GPU"><Select style={{ width: 160 }} options={GPU_OPTIONS} /></Form.Item>
+            <Form.Item name="gpu" label="使用 GPU" valuePropName="checked"><Switch /></Form.Item>
+            {gpu && <Form.Item name="gpu_gb" label="显存（GB）" initialValue={6} rules={[{ required: true, message: "请填写显存" }]}><GpuInput /></Form.Item>}
           </Space>
-          <Alert type="info" showIcon message="显存只够同时运行一个带 GPU 的开发环境，其余会排队；运行期间 17 号机的语音合成会暂停。" />
+          <Alert type="info" showIcon message="显存可填 1–6 GB，所有开发环境合计约 6.5 GB；不够时会直接提示，不排队。使用 GPU 期间 17 号机的语音合成会暂停。" />
         </Form>
       </Modal>
       <Modal title="添加镜像" open={dlg === "image"} onCancel={() => setDlg(null)} footer={null} destroyOnClose>

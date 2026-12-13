@@ -841,7 +841,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start Workspace */
+        /**
+         * Start Workspace
+         * @description 带 GPU 的工作区启动时可以改显存大小（已在运行的不受影响）；显存不足返回 409，不排队。
+         */
         post: operations["start_workspace_v1_workspaces__workspace_id__start_post"];
         delete?: never;
         options?: never;
@@ -1111,6 +1114,14 @@ export interface components {
              */
             reason: string;
         };
+        /** StartBody */
+        StartBody: {
+            /**
+             * Gpumem Mb
+             * @description 改用这么多显存启动；不传 = 不变
+             */
+            gpumem_mb?: number | null;
+        };
         /** TenantBody */
         TenantBody: {
             /** Tenant Id */
@@ -1229,6 +1240,7 @@ export interface components {
             memory_gb: number;
             /**
              * Gpumem Mb
+             * @description 0 = 不用 GPU，否则 1024–6144
              * @default 6144
              */
             gpumem_mb: number;
@@ -3260,7 +3272,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["StartBody"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {

@@ -2926,6 +2926,7 @@ paths:
       tags:
       - workspaces
       summary: Start Workspace
+      description: 带 GPU 的工作区启动时可以改显存大小（已在运行的不受影响）；显存不足返回 409，不排队。
       operationId: start_workspace_v1_workspaces__workspace_id__start_post
       parameters:
       - name: workspace_id
@@ -2958,6 +2959,14 @@ paths:
           - type: string
           - type: 'null'
           title: X-Tenant
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/StartBody'
+              - type: 'null'
+              title: Body
       responses:
         '202':
           description: Successful Response
@@ -3452,6 +3461,18 @@ components:
           default: ''
       type: object
       title: RollbackBody
+    StartBody:
+      properties:
+        gpumem_mb:
+          anyOf:
+          - type: integer
+            maximum: 6144.0
+            minimum: 1024.0
+          - type: 'null'
+          title: Gpumem Mb
+          description: 改用这么多显存启动；不传 = 不变
+      type: object
+      title: StartBody
     TenantBody:
       properties:
         tenant_id:
@@ -3626,9 +3647,10 @@ components:
           default: 16
         gpumem_mb:
           type: integer
-          maximum: 6600.0
+          maximum: 6144.0
           minimum: 0.0
           title: Gpumem Mb
+          description: 0 = 不用 GPU，否则 1024–6144
           default: 6144
       type: object
       required:
