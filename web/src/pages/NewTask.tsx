@@ -9,7 +9,7 @@ import {
 import { CloudUploadOutlined, DatabaseOutlined, InboxOutlined, LineChartOutlined } from "@ant-design/icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { api, rawFetch } from "../api/client";
+import { api, idempotencyKey, rawFetch } from "../api/client";
 import { describeError } from "../api/errors";
 import type { InferResponse, Priority, TaskInfo, TrainingTemplate } from "../api/views";
 import { useAuth } from "../auth";
@@ -113,7 +113,7 @@ export default function NewTask() {
       }
       const form = new FormData();
       form.append("image", file);
-      const res = await rawFetch(`/v1/tasks/${task}/infer`, { method: "POST", body: form, headers: { "Idempotency-Key": crypto.randomUUID() } });
+      const res = await rawFetch(`/v1/tasks/${task}/infer`, { method: "POST", body: form, headers: { "Idempotency-Key": idempotencyKey() } });
       setResult({ res: (await res.json()) as InferResponse, preview: URL.createObjectURL(file), elapsed: res.headers.get("X-Elapsed-Ms") });
     } catch (e) {
       setError(e);

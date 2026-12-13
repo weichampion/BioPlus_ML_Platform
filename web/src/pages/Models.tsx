@@ -5,7 +5,7 @@ import { Alert, Button, Card, Col, Empty, List, Progress, Row, Space, Spin, Step
 import { InboxOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, rawFetch } from "../api/client";
+import { api, idempotencyKey, rawFetch } from "../api/client";
 import type { InferResponse, ModelVersion, ModelVersions } from "../api/views";
 import { useAuth } from "../auth";
 import { ErrorBanner } from "../components/QuotaBanner";
@@ -29,7 +29,7 @@ function TryIt({ task, renderer }: { task: string; renderer: string }) {
     try {
       const form = new FormData();
       form.append("image", file);
-      const r = await rawFetch(`/v1/tasks/${task}/infer`, { method: "POST", body: form, headers: { "Idempotency-Key": crypto.randomUUID() } });
+      const r = await rawFetch(`/v1/tasks/${task}/infer`, { method: "POST", body: form, headers: { "Idempotency-Key": idempotencyKey() } });
       setRes((await r.json()) as InferResponse);
     } catch (e) { setError(e); } finally { setBusy(false); }
   }

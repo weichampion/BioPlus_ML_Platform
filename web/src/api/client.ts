@@ -4,6 +4,7 @@ import createClient, { type Middleware } from "openapi-fetch";
 import type { components, paths } from "./schema";
 import { ApiError } from "./errors";
 import { authStore } from "../auth";
+import { uuid } from "../uuid";
 
 export type Schemas = components["schemas"];
 
@@ -14,7 +15,7 @@ function hex(bytes: number): string {
 }
 
 export const traceparent = () => `00-${hex(16)}-${hex(8)}-01`;
-export const idempotencyKey = () => crypto.randomUUID();
+export const idempotencyKey = uuid;
 
 export function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const h: Record<string, string> = { traceparent: traceparent(), ...extra };

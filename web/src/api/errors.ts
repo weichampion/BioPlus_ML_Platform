@@ -36,5 +36,8 @@ export function describeError(err: unknown): string {
     const rid = err.requestId ? ` · 请求号 ${err.requestId}` : "";
     return `${base}${wait}${rid}`;
   }
-  return "网络异常，请检查连接";
+  // fetch 连不上时抛 TypeError，各浏览器文案不同；其余是页面自身的错误，不能说成网络问题
+  if (err instanceof TypeError && /fetch|network|load failed/i.test(err.message)) return "网络异常，请检查连接";
+  console.error(err);
+  return `页面内部错误：${err instanceof Error ? err.message : String(err)}`;
 }

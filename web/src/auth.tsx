@@ -2,6 +2,7 @@
 // - 生产：OIDC Authorization Code + PKCE（VITE_OIDC_ISSUER / VITE_OIDC_CLIENT_ID）
 // - 开发：POST /v1/dev/token 签发本地 JWT
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { uuid } from "./uuid";
 
 export interface Claims { sub: string; tenant: string; roles: string[]; tenants: string[]; exp?: number }
 interface State { token: string | null; claims: Claims | null; activeTenant: string | null }
@@ -83,7 +84,7 @@ function b64url(buf: ArrayBuffer): string {
 export async function startOidcLogin(): Promise<void> {
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)).buffer);
   const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
-  const st = crypto.randomUUID();
+  const st = uuid();
   sessionStorage.setItem("bp.pkce", JSON.stringify({ verifier, state: st }));
   const conf = await (await fetch(`${issuer}/.well-known/openid-configuration`)).json();
   const url = new URL(conf.authorization_endpoint);
