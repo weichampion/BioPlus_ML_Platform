@@ -52,9 +52,9 @@ const CellView = memo(function CellView({ s, cell, kind, active, autoFocus, onAc
           <Button aria-label="删除单元" danger icon={<DeleteOutlined />} disabled={running} onClick={() => s.remove(id)} />
         </Space.Compact>
         {code || editing
-          ? <div className="nb-code" style={{ clear: "both" }}><CodeMirror value={cell.source} autoFocus={autoFocus} basicSetup={{ ...BASIC, lineNumbers: code }} extensions={ext}
+          ? <div className="nb-code"><CodeMirror value={cell.source} autoFocus={autoFocus} basicSetup={{ ...BASIC, lineNumbers: code }} extensions={ext}
               placeholder={code ? "" : "支持 Markdown"} onChange={(v) => s.edit(id, v)} /></div>
-          : <div style={{ clear: "both", cursor: "text" }} onDoubleClick={() => setEditing(true)}><Markdown source={cell.source || "*空白文本，双击编辑*"} /></div>}
+          : <div style={{ cursor: "text" }} onDoubleClick={() => setEditing(true)}><Markdown source={cell.source || "*空白文本，双击编辑*"} /></div>}
         {code && cell.outputs.length > 0 && <Outputs items={cell.outputs} />}
       </div>
     </div>
@@ -83,7 +83,7 @@ export function Notebook({ s, kind }: { s: NotebookSession; kind: WorkspaceKind 
   return (
     <Card styles={{ body: { padding: 0 } }}>
       <div style={{ position: "sticky", top: 0, zIndex: 5, background: "#fff", borderBottom: "1px solid #e4e7ec", borderRadius: "8px 8px 0 0", padding: "8px 12px", display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <Dropdown.Button size="small" type="primary" disabled={!ready} onClick={() => s.runAll()} menu={{ items: [
+        <Dropdown.Button style={{ width: "auto" }} size="small" type="primary" disabled={!ready} onClick={() => s.runAll()} menu={{ items: [
           { key: "below", label: "运行选中单元及以下", disabled: !active, onClick: () => s.runAll(s.cells.findIndex((c) => c.id === active)) },
           { key: "fresh", label: "重启并全部运行", onClick: () => restart(() => window.setTimeout(() => s.runAll(), 1500)) },
         ] }}><CaretRightOutlined />全部运行</Dropdown.Button>
@@ -101,7 +101,7 @@ export function Notebook({ s, kind }: { s: NotebookSession; kind: WorkspaceKind 
       {s.save === "conflict" && <Alert banner type="warning" message="这个文件刚被其他人修改过，你的修改还没有保存" action={<Space>
         <Button size="small" onClick={() => void s.reload().catch(fail)}>放弃我的修改</Button>
         <Button size="small" danger onClick={() => void s.store(true)}>用我的覆盖</Button></Space>} />}
-      <div style={{ padding: "8px 4px 24px" }}>
+      <div style={{ padding: "16px 4px 24px" }}>
         {s.cells.map((c) => (
           <div key={c.id} data-cell={c.id}>
             <CellView s={s} cell={c} kind={kind} active={active === c.id} autoFocus={focus === c.id} onActive={setActive} onNext={next} />

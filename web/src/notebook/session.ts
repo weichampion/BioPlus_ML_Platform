@@ -54,7 +54,7 @@ export class NotebookSession {
   private closed = false;
   private paused = false;                                       // 没人在看且一直连不上（多半是环境停了）：不再重试
   private expected = false;                                     // 用户主动重启
-  private timers: { save?: number; connect?: number; sync?: number; frame?: number } = {};
+  private timers: { save?: number; auto?: number; connect?: number; sync?: number; frame?: number } = {};
   private waiting = new Map<string, (c: Msg["content"]) => void>();
   private clearNext = new Set<string>();
   private startedAt = new Map<string, number>();
@@ -83,7 +83,7 @@ export class NotebookSession {
 
   // ------------------------------------------------------------ 文件
   private async open() {
-    try { await this.reload(); this.loaded = true; this.notify(); } catch (e) { this.error = workspaceError(e); this.notify(); return; }
+    try { await this.reload(); this.restore(); this.loaded = true; this.notify(); } catch (e) { this.error = workspaceError(e); this.notify(); return; }
     this.timers.sync = window.setInterval(() => void this.sync(), 8000);
     void this.connect();
   }
@@ -103,6 +103,20 @@ export class NotebookSession {
     });
     if (!this.cells.length) this.cells = [newCell()];
     this.mtime = f.last_modified; this.save = "saved"; this.notify();
+  }
+  /** 刷新页面前记下现场：上次存盘之后的修改和输出不丢，之后的输出由 Jupyter 补发 */
+  private get key() { return `bp.nb.live.${this.ws}.${this.path}`; }
+  snapshot() {
+    sessionStorage.removeItem(this.key);
+    if (!this.loaded || this.closed || (this.save === "saved" && this.cells.every((c) => c.state === "idle"))) return;
+    try { sessionStorage.setItem(this.key, JSON.stringify({ mtime: this.mtime, cells: this.cells, started: [...this.startedAt] })); } catch { /* 超过浏览器容量：退回到上次存盘的内容 */ }
+  }
+  private restore() {
+    const raw = sessionStorage.getItem(this.key); sessionStorage.removeItem(this.key);
+    if (!raw) return;
+    const s = JSON.parse(raw) as { mtime: string; cells: Cell[]; started: [string, number][] };
+    if (s.mtime !== this.mtime) return;                          // 期间别人改过文件，以文件为准
+    this.cells = s.cells; this.startedAt = new Map(s.started); this.touch();
   }
   private serialize() {
     const cells = this.cells.map(({ id, type, source, outputs, count, extra }) => ({ metadata: {}, ...extra, id, cell_type: type, source: lines(source),
@@ -233,6 +247,8 @@ export class NotebookSession {
   }
   private output(id: string, o: Output) {
     const clear = this.clearNext.delete(id);
+    // 长时间运行时定期存盘，中途关掉页面也能留下大部分日志
+    this.timers.auto ??= window.setTimeout(() => { this.timers.auto = undefined; if (this.cells.some((c) => c.state === "running")) this.touch(0); }, 15_000);
     this.patch(id, (c) => {
       const outs = clear ? [] : c.outputs, last = outs[outs.length - 1];
       if (o.output_type === "stream" && last?.output_type === "stream" && last.name === o.name) {
@@ -280,7 +296,7 @@ export class NotebookSession {
   /** 环境停止、文件改名或删除时调用；内核随 Pod 一起结束 */
   close() {
     this.closed = true;
-    clearInterval(this.timers.sync); clearTimeout(this.timers.connect); clearTimeout(this.timers.save); clearTimeout(this.timers.frame);
+    clearInterval(this.timers.sync); clearTimeout(this.timers.connect); clearTimeout(this.timers.save); clearTimeout(this.timers.auto); clearTimeout(this.timers.frame);
     const s = this.sock; this.sock = null; s?.close();
   }
 }
@@ -306,6 +322,7 @@ export async function closeSession(ws: string, path: string, { saveFirst = true,
     await Promise.all(all.filter((x) => x.path === path).map((x) => jupyter(ws, `sessions/${x.id}`, "DELETE")));
   }
 }
+window.addEventListener("pagehide", () => open.forEach((s) => s.snapshot()));
 window.addEventListener("beforeunload", (e) => { if ([...open.values()].some((s) => s.save !== "saved")) e.preventDefault(); });
 
 export const useNotebook = (s: NotebookSession) => useSyncExternalStore(s.subscribe, () => s.version);

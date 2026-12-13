@@ -1,10 +1,10 @@
-.nb-cell { display: flex; gap: 8px; padding: 6px 8px; border-left: 3px solid transparent; border-radius: 4px; }
+.nb-cell { position: relative; display: flex; gap: 8px; padding: 6px 8px; border-left: 3px solid transparent; border-radius: 4px; }
 .nb-cell.on { border-left-color: #2f54eb; background: #fafbff; }
 .nb-gutter { width: 44px; flex: none; text-align: center; color: #5b6472; font-size: 12px; }
 .nb-body { flex: 1; min-width: 0; }
 .nb-code { border: 1px solid #e4e7ec; border-radius: 6px; overflow: hidden; background: #fff; }
 .nb-code .cm-editor { font-size: 13px; } .nb-code .cm-editor.cm-focused { outline: none; }
-.nb-tools { visibility: hidden; float: right; } .nb-cell.on .nb-tools, .nb-cell:hover .nb-tools, .nb-cell:focus-within .nb-tools { visibility: visible; }
+.nb-tools { visibility: hidden; position: absolute; right: 8px; top: -14px; z-index: 2; background: #fff; } .nb-cell.on .nb-tools, .nb-cell:hover .nb-tools, .nb-cell:focus-within .nb-tools { visibility: visible; }
 .nb-out { max-height: 560px; overflow: auto; margin-top: 4px; }
 .nb-out pre { margin: 0; padding: 4px 8px; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, Consolas, Menlo, monospace; }
 .nb-out .nb-stderr { background: #fff7e6; } .nb-out .nb-error { background: #fff1f0; color: #a8071a; }
@@ -14,7 +14,7 @@
 .nb-md { font-size: 14px; line-height: 1.7; } .nb-md > :first-child { margin-top: 0; } .nb-md > :last-child { margin-bottom: 0; }
 .nb-md pre, .nb-md code { background: #f5f6f8; border-radius: 4px; padding: 1px 5px; font-size: 12.5px; } .nb-md pre { padding: 8px 10px; overflow-x: auto; }
 .nb-md th, .nb-md td { text-align: left; }
-.nb-add { text-align: center; opacity: 0; transition: opacity .15s; height: 22px; } .nb-add:hover, .nb-add:focus-within { opacity: 1; }
+.nb-add { text-align: center; opacity: 0; transition: opacity .15s; height: 20px; } .nb-add:hover, .nb-add:focus-within { opacity: 1; }
 .nb-file { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 4px; }
 .nb-file:hover { background: #f5f6f8; } .nb-file.on { background: #eef2ff; }
-.nb-file > button { flex: 1; min-width: 0; border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nb-file > button:not(.ant-btn) { flex: 1; min-width: 0; border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
