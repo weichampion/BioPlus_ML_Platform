@@ -5,7 +5,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Avatar, Badge, Breadcrumb, Button, ConfigProvider, Dropdown, Layout, Menu, Select, Space, Tag, Typography } from "antd";
 import {
-  AppstoreOutlined, AuditOutlined, CloudServerOutlined, DashboardOutlined, DatabaseOutlined, DeploymentUnitOutlined,
+  AppstoreOutlined, AuditOutlined, CloudServerOutlined, CodeOutlined, DashboardOutlined, DatabaseOutlined, DeploymentUnitOutlined,
   ExperimentOutlined, FileSearchOutlined, HomeOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
   PlusOutlined, ProfileOutlined, SwapOutlined, TeamOutlined, UnorderedListOutlined, UserOutlined,
 } from "@ant-design/icons";
@@ -29,6 +29,7 @@ const WORKSPACE: NavGroup[] = [
     { key: "/models", label: "模型库", icon: <AppstoreOutlined /> },
     { key: "/datasets", label: "数据集", icon: <DatabaseOutlined />, show: canTrain },
     { key: "/taskspecs", label: "能力定义", icon: <ProfileOutlined />, show: canTrain },
+    { key: "/workspaces", label: "开发环境", icon: <CodeOutlined />, show: canTrain },
   ] },
 ];
 

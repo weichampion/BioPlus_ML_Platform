@@ -1,0 +1,187 @@
+"""开发环境的运行时（SPEC §17.7 C-32）：一个工作区 = 一个 Job（单 Pod）+ 一个 NodePort Service。
+
+- 要 GPU：向显存仲裁器提交 managed 租约，由它排队、建 Job、注入 gpumem，平台不直接占用显存；
+- 不要 GPU：直接在开发命名空间建 Job；
+- 空闲回收：Pod 内的 nbserve.py 判断长时间无人使用后正常退出 → Job 完成 → 资源和显存归还；
+- 镜像由管理员配置，Pod 的权限由这里固定：非 root、无特权、不挂 K8s token、模型目录只读。
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import httpx
+
+SA_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+LABEL = "biopulse.ai/workspace"
+LAB_PORT = 8889
+ACTIVE_LEASE = ("QUEUED", "HELD", "PREEMPTING")
+FATAL_WAIT = ("ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError",
+              "CreateContainerError", "RunContainerError")
+
+
+class WorkspaceError(RuntimeError):
+    """集群或仲裁器拒绝了请求；message 可直接给管理员看。"""
+
+
+class WorkspaceRuntime:
+    def __init__(self, namespace: str, arbiter_url: str, node: str, public_host: str, *,
+                 k8s: httpx.Client | None = None, arbiter: httpx.Client | None = None, idle_s: int = 1800) -> None:
+        self.ns, self.node, self.public_host, self.idle_s = namespace, node, public_host, idle_s
+        self.k8s = k8s or httpx.Client(
+            base_url="https://kubernetes.default.svc", verify=str(SA_DIR / "ca.crt"), timeout=10, trust_env=False)
+        self.in_cluster = k8s is None
+        self.arb = arbiter or httpx.Client(base_url=arbiter_url.rstrip("/"), timeout=15, trust_env=False)
+
+    # ---------------------------------------------------------------- HTTP
+    def _k8s(self, method: str, path: str, ok: tuple[int, ...] = (), **kw) -> dict | None:
+        headers = {"Authorization": f"Bearer {(SA_DIR / 'token').read_text()}"} if self.in_cluster else {}
+        try:
+            r = self.k8s.request(method, path, headers=headers, **kw)
+        except httpx.HTTPError as exc:
+            raise WorkspaceError(f"K8s API 不可用：{type(exc).__name__}") from exc
+        if r.status_code in ok:
+            return None
+        if r.status_code >= 400:
+            raise WorkspaceError(f"K8s 拒绝了请求（{r.status_code}）：{r.json().get('message', '')[:300]}")
+        return r.json()
+
+    def _arb(self, method: str, path: str, **kw) -> dict:
+        try:
+            r = self.arb.request(method, path, **kw)
+        except httpx.HTTPError as exc:
+            raise WorkspaceError(f"显存仲裁器不可用：{type(exc).__name__}") from exc
+        if r.status_code >= 400:
+            raise WorkspaceError(f"显存仲裁器拒绝了请求（{r.status_code}）：{r.text[:300]}")
+        return r.json()
+
+    # ---------------------------------------------------------------- 模板
+    def pod_template(self, ws: dict, image: dict) -> dict:
+        wid = ws["workspace_id"]
+        env = {"HOME": "/home/dev", "USER": "dev", "SHELL": "/bin/bash", "NB_PORT": str(LAB_PORT),
+               "NB_PASSWORD_HASH": ws["password_hash"], "NB_EXIT_WHEN_IDLE": str(self.idle_s),
+               "NB_EXAMPLES": image["kind"], "OMP_NUM_THREADS": str(ws["cpu"]), "TOKENIZERS_PARALLELISM": "false"}
+        res = {"cpu": str(ws["cpu"]), "memory": f"{ws['memory_gb']}Gi"}
+        mounts = [("homes", "/home/dev", False, wid), ("models", "/data/models", True, None),
+                  ("service", "/opt/notebook", True, None)]
+        return {
+            "metadata": {"labels": {"app": "workspace", LABEL: wid, "biopulse.ai/tenant": "shared-dev",
+                                    "biopulse.ai/workload": "workspace"}},
+            "spec": {
+                "restartPolicy": "Never", "enableServiceLinks": False, "automountServiceAccountToken": False,
+                "terminationGracePeriodSeconds": 60, "nodeSelector": {"kubernetes.io/hostname": self.node},
+                "tolerations": [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists",
+                                 "effect": "NoSchedule"}],
+                "securityContext": {"runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001,
+                                    "seccompProfile": {"type": "RuntimeDefault"}},
+                "containers": [{
+                    "name": "lab", "image": image["image"], "imagePullPolicy": "IfNotPresent",
+                    "workingDir": "/home/dev",
+                    "command": ["python3", "-u", "/opt/notebook/nbserve.py"],
+                    "env": [{"name": k, "value": v} for k, v in env.items()],
+                    "ports": [{"name": "lab", "containerPort": LAB_PORT}, {"name": "health", "containerPort": 8000}],
+                    "readinessProbe": {"httpGet": {"path": "/health", "port": 8000}, "periodSeconds": 5,
+                                       "timeoutSeconds": 3, "failureThreshold": 6},
+                    "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}},
+                    # 内存按一半预留：开发环境多数时间用不满
+                    "resources": {"requests": {"cpu": res["cpu"], "memory": f"{max(1, ws['memory_gb'] // 2)}Gi"},
+                                  "limits": res},
+                    "volumeMounts": [{"name": n, "mountPath": m, "readOnly": ro, **({"subPath": sp} if sp else {})}
+                                     for n, m, ro, sp in mounts]
+                    + [{"name": "tmp", "mountPath": "/tmp"}, {"name": "shm", "mountPath": "/dev/shm"}],  # noqa: S108
+                }],
+                "volumes": [{"name": n, "persistentVolumeClaim": {"claimName": f"workspace-{n}", "readOnly": ro}}
+                            for n, _, ro, _ in mounts]
+                + [{"name": "tmp", "emptyDir": {"sizeLimit": "10Gi"}},
+                   {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "1Gi"}}],
+            },
+        }
+
+    # ---------------------------------------------------------------- 动作
+    def ensure_service(self, wid: str) -> int:
+        path = f"/api/v1/namespaces/{self.ns}/services"
+        svc = self._k8s("GET", f"{path}/{wid}", ok=(404,)) or self._k8s("POST", path, json={
+            "apiVersion": "v1", "kind": "Service", "metadata": {"name": wid, "labels": {LABEL: wid}},
+            "spec": {"type": "NodePort", "selector": {LABEL: wid},
+                     "ports": [{"name": "lab", "port": LAB_PORT, "targetPort": LAB_PORT}]}})
+        return int(svc["spec"]["ports"][0]["nodePort"])
+
+    def start(self, ws: dict, image: dict) -> None:
+        wid, tpl = ws["workspace_id"], self.pod_template(ws, image)
+        if ws["gpumem_mb"]:
+            # 低于使用中的常驻开发环境、高于语音合成；不可抢占：不能把开发者写到一半的内核杀掉
+            self._arb("POST", "/v1/leases", json={
+                "holder": wid, "tenant": ws["tenant"], "priority": "training-hpo", "gpumem_mb": ws["gpumem_mb"],
+                "node": self.node, "namespace": self.ns, "pod_template": tpl, "grace_sec": 60, "preemptible": False,
+                "resubmit_on_preempt": False, "note": f"workspace {ws['name']} ({ws['owner']})"})
+            return
+        jobs = f"/apis/batch/v1/namespaces/{self.ns}/jobs"
+        old = self._k8s("GET", f"{jobs}/{wid}", ok=(404,))
+        if old:
+            if not (old.get("status", {}).get("succeeded") or old.get("status", {}).get("failed")):
+                return                                        # 已在运行：幂等
+            self._k8s("DELETE", f"{jobs}/{wid}", ok=(404,), json={"propagationPolicy": "Background"})
+        tpl["spec"]["priorityClassName"] = "dev"
+        self._k8s("POST", jobs, json={
+            "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": wid, "labels": {LABEL: wid}},
+            "spec": {"backoffLimit": 0, "ttlSecondsAfterFinished": 600, "template": tpl}})
+
+    def stop(self, wid: str) -> None:
+        for lease in self._leases():
+            if lease["holder"] == wid and lease["state"] in ACTIVE_LEASE:
+                self._arb("DELETE", f"/v1/leases/{lease['lease_id']}")
+        self._k8s("DELETE", f"/apis/batch/v1/namespaces/{self.ns}/jobs/{wid}", ok=(404,),
+                  json={"propagationPolicy": "Background"})
+
+    def delete(self, wid: str) -> None:
+        """删除 Pod 和访问入口；用户文件保留在磁盘上，由管理员另行清理。"""
+        self.stop(wid)
+        self._k8s("DELETE", f"/api/v1/namespaces/{self.ns}/services/{wid}", ok=(404,))
+
+    def _leases(self) -> list[dict]:
+        return self._arb("GET", "/v1/leases").get("items", [])
+
+    # ---------------------------------------------------------------- 状态
+    def states(self) -> dict[str, dict]:
+        """workspace_id → {state, detail}；不在返回里的就是已停止。"""
+        out: dict[str, dict] = {}
+        latest: dict[str, dict] = {}
+        for lease in sorted(self._leases(), key=lambda x: x.get("created_at") or 0):
+            latest[lease["holder"]] = lease
+        for wid, lease in latest.items():
+            if lease["state"] == "QUEUED":
+                out[wid] = {"state": "queued", "detail": str(lease.get("blocked") or "等待显存")}
+            elif lease["state"] in ACTIVE_LEASE:
+                out[wid] = {"state": "starting", "detail": "正在创建 Pod"}
+            elif lease.get("end_reason") not in (None, "completed", "released", "job_deleted"):
+                out[wid] = {"state": "failed", "detail": str(lease["end_reason"])}
+        pods = self._k8s("GET", f"/api/v1/namespaces/{self.ns}/pods", params={"labelSelector": LABEL})
+        for pod in sorted((pods or {}).get("items", []), key=lambda p: p["metadata"]["creationTimestamp"]):
+            wid, st = pod["metadata"]["labels"][LABEL], pod.get("status", {})
+            if pod["metadata"].get("deletionTimestamp"):
+                out[wid] = {"state": "stopping", "detail": "正在保存并退出"}
+                continue
+            conds = {c["type"]: c for c in st.get("conditions") or []}
+            if st.get("phase") == "Failed":
+                out.setdefault(wid, {"state": "failed", "detail": st.get("message") or "Pod 异常退出"})
+            elif st.get("phase") in ("Pending", "Running"):
+                cs = (st.get("containerStatuses") or [{}])[0]
+                wait = (cs.get("state") or {}).get("waiting") or {}
+                if conds.get("Ready", {}).get("status") == "True":
+                    out[wid] = {"state": "running", "detail": ""}
+                elif wait.get("reason") in FATAL_WAIT:
+                    out[wid] = {"state": "failed", "detail": f"{wait['reason']}：{wait.get('message', '')[:200]}"}
+                else:
+                    why = conds.get("PodScheduled", {})
+                    out[wid] = {"state": "starting", "detail": why.get("message", "")[:200]
+                                if why.get("status") == "False" else "正在拉取镜像或启动"}
+        return out
+
+
+def runtime_from_env() -> WorkspaceRuntime | None:
+    ns = os.environ.get("WORKSPACE_NAMESPACE", "").strip()
+    if not ns:
+        return None
+    return WorkspaceRuntime(ns, os.environ["GPU_ARBITER_URL"], os.environ["WORKSPACE_NODE"],
+                            os.environ["WORKSPACE_PUBLIC_HOST"], idle_s=int(os.environ.get("WORKSPACE_IDLE_S", "1800")))

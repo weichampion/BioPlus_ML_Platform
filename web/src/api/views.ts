@@ -191,3 +191,11 @@ export interface TenantRow {
   tenant_id: string; name: string; quota: Record<QuotaField, number | null>;
   usage: { gpu_hours_month: number; cost_cny_month: number; pages_today: number; running: number; queued: number };
 }
+
+// 开发环境（C-32）
+export type WorkspaceKind = "python" | "java";
+export interface WorkspaceImage { image_id: string; name: string; kind: WorkspaceKind; image: string; description: string;
+  components: string[]; enabled: boolean; created_by: string; created_at: string }
+export interface Workspace { workspace_id: string; name: string; owner: string; tenant: string; image_name: string; kind: WorkspaceKind;
+  cpu: number; memory_gb: number; gpumem_mb: number; url: string | null; created_at: string; started_at: string | null;
+  state: "running" | "starting" | "queued" | "stopping" | "stopped" | "failed" | "unknown"; detail: string }

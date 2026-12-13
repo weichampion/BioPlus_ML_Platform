@@ -146,7 +146,7 @@ export default function NewTask() {
     try {
       const config_uri = v.train_after ? (v.config_uri || tpl?.configUri) : undefined;
       if (v.train_after && !config_uri) { message.warning("该能力没有训练模板，请填写训练配置"); return; }
-      await api.POST("/v1/datasets", { body: { task, version: v.version, sources: v.sources, split_version: v.split_version,
+      await api.POST("/v1/datasets", { body: { task, version: v.version, sources: v.sources, split_version: v.split_version, include_feedback: false,
         train_after: v.train_after, config_uri } });
       message.success("已开始构建数据集，完成后出现在数据集列表");
       qc.invalidateQueries({ queryKey: ["datasets"] });

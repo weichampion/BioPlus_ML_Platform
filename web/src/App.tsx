@@ -15,6 +15,7 @@ import Releases from "./pages/Releases";
 import Resources from "./pages/Resources";
 import Review from "./pages/Review";
 import Tasks from "./pages/Tasks";
+import Workspaces from "./pages/Workspaces";
 import TrainingDetail from "./pages/TrainingDetail";
 import Overview from "./pages/admin/Overview";
 import Tenants from "./pages/admin/Tenants";
@@ -41,6 +42,7 @@ export default function App() {
         <Route path="/models" element={<Models />} />
         <Route path="/datasets" element={<Datasets />} />
         <Route path="/taskspecs" element={<Tasks />} />
+        <Route path="/workspaces" element={<Workspaces />} />
       </Route>
       <Route path="/admin" element={<ConsoleShell />}>
         <Route index element={<Overview />} />

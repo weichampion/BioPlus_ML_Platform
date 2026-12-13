@@ -7,6 +7,7 @@ resources:
   - decimer-ocsr.yaml
   - web-nginx.yaml
   - airflow.yaml
+  - workspaces.yaml
 images:
   - {name: harbor.local/biopulse/platform, newName: biopulse/platform, newTag: __TAG__}
   - {name: harbor.local/biopulse/web, newName: biopulse/web, newTag: __TAG__}
@@ -30,6 +31,11 @@ patches:
       - {op: replace, path: /spec/hard/limits.cpu, value: "28"}
       # 在线模型常驻 GPU：API×2 + DECIMER×1，留 1 个余量（HAMi 切片，显存由 gpumem 限制）
       - {op: replace, path: /spec/hard/requests.nvidia.com~1gpu, value: "4"}
+  # 开发环境（C-32）：一个带 GPU 的工作区（4 核 / 16Gi / 6GB）+ 两三个 CPU 工作区
+  - target: {kind: ResourceQuota, name: quota, namespace: bp-dev}
+    patch: |-
+      - {op: replace, path: /spec/hard/limits.memory, value: 40Gi}
+      - {op: replace, path: /spec/hard/requests.nvidia.com~1gpu, value: "1"}
   # 五个命名空间各有一份 biopulse-config（训练 / 编排 / 在线），必须指向同一套 PG / Redis / S3
   - target: {kind: ConfigMap, name: biopulse-config}
     patch: |-
@@ -75,6 +81,12 @@ patches:
                   - {name: PG_POOL_SIZE, value: "5"}
                   - {name: PG_MAX_OVERFLOW, value: "10"}
                   - {name: PROM_URL, value: ""}
+                  # 开发环境（C-32）：Pod 在 17 号机；镜像只允许来自内部仓库的 notebook/ 目录
+                  - {name: WORKSPACE_NAMESPACE, value: bp-dev}
+                  - {name: WORKSPACE_NODE, value: llmsever}
+                  - {name: WORKSPACE_PUBLIC_HOST, value: 192.168.1.17}
+                  - {name: WORKSPACE_IMAGE_PREFIXES, value: "192.168.1.17:30500/notebook/"}
+                  - {name: GPU_ARBITER_URL, value: "http://llm-router-n13.llm-serving:18000"}
                 # 启动时要同步加载已发布模型，给足时间再做存活检查
                 startupProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 3, failureThreshold: 60}
                 volumeMounts: [{name: model-registry, mountPath: /models, readOnly: true}]

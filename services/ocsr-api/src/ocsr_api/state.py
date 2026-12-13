@@ -27,6 +27,7 @@ from .orchestrator import Orchestrator
 from .quota import QuotaService
 from .routes_cache import RouteCache
 from .spool import ImageSpool
+from .workspace_runtime import runtime_from_env
 
 _UNSET = object()
 
@@ -54,6 +55,7 @@ class AppState:
     preemptions: PreemptionService | None = None   # 加急 / 抢占审批（C-21）
     gpu_sources: list = field(default_factory=list)   # 管理端 GPU 可见性数据源
     cluster_sources: list = field(default_factory=list)  # 管理端 K8s 集群资源总览数据源
+    workspace_runtime: object | None = None   # 开发环境（C-32）；未配置 WORKSPACE_NAMESPACE 时为 None
 
     def close(self) -> None:
         self.routes.stop()
@@ -114,4 +116,4 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
                     leases=leases, controller_client=controller_client,
                     airflow=make_airflow_client() if airflow is _UNSET else airflow,
                     scheduler=scheduler, preemptions=preemptions, gpu_sources=sources_from_env(),
-                    cluster_sources=cluster_sources_from_env())
+                    cluster_sources=cluster_sources_from_env(), workspace_runtime=runtime_from_env())

@@ -1901,6 +1901,7 @@ DDL 示例：`reference/release/schema.sql`。核心表：
 | C-29 | **训练过程指标**：`training_runs.progress` 的曲线点增加 `lr` / `grad_norm` / `img_s`（训练吞吐，不含验证）/ `data_wait_pct`（等待数据占比）/ `gpu_mem_mb`（PyTorch 分配峰值）；新增 `progress.info`：参数量、MACs、输入尺寸、优化器、损失、精度等静态信息。均为可选字段，recipe 未提供时消费方 MUST 容忍缺失。 |
 | C-30 | **在线模型全部使用 GPU**：node13 的 `ocsr-api`（`ORT_PROVIDERS=cuda`，`ORT_GPU_MEM_MB` 限制每会话显存）与 `decimer-ocsr`（`DECIMER_GPU_MEM_MB`）常驻 GPU 并申请 HAMi `gpumem`。指定 GPU 时若不可用 MUST 启动失败，不得静默退回 CPU。 |
 | C-31 | **外部引擎可见**：`GET /v1/models` 与控制台总览的每个能力增加 `external`（无自研发布、由外部引擎应答时为引擎名，否则 `null`），与请求路由共用同一判断；Web 据此开放试用 / 推理并标注“外部引擎”，MUST NOT 伪装成线上版本。 |
+| C-32 | **开发环境**：新表 `workspace_images`（管理员维护的镜像，`kind` ∈ python / java，`components` 记录预装组件）与 `workspaces`（分配给某个用户的 JupyterLab）；`/v1/workspace-images`、`/v1/workspaces`（创建 / 启动 / 停止 / 重置密码 / 删除）。镜像 MUST 来自 `WORKSPACE_IMAGE_PREFIXES` 白名单；使用者只能看到并启停自己的。带 GPU 的 MUST 通过显存仲裁器租约创建，不得绕过；Pod 固定为非 root、无特权、不挂 K8s token、模型目录只读；空闲 `WORKSPACE_IDLE_S` 秒自动停止，文件保留。JupyterLab 独立密码只返回一次，仅存哈希。 |
 
 ---
 

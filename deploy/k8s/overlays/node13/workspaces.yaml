@@ -1,0 +1,85 @@
+# 开发环境（SPEC §17.7 C-32）：Pod 跑在 17 号机（llmsever）的 bp-dev；家目录、示例、模型都在 17 的 /data，不占 13 的磁盘。
+# 17 上需要先有：/data/workspaces（0700）/homes（0777，各工作区用 subPath 隔离）、/data/workspaces/service（deploy/workspaces）、/data/models
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: workspace-manager, namespace: bp-dev}
+rules:
+  - {apiGroups: [""], resources: [services], verbs: [get, create, delete]}
+  - {apiGroups: [""], resources: [pods], verbs: [list]}
+  - {apiGroups: [batch], resources: [jobs], verbs: [get, create, delete]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: workspace-manager, namespace: bp-dev}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: workspace-manager}
+subjects: [{kind: ServiceAccount, name: ocsr-api, namespace: bp-online}]
+---
+# 显存仲裁器代建带 GPU 的工作区（ClusterRole 由 llm-router-lab 的 65-gpu-arbiter.yaml 提供）
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: gpu-arbiter-jobs, namespace: bp-dev}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: gpu-arbiter-jobs}
+subjects: [{kind: ServiceAccount, name: gpu-arbiter, namespace: llm-serving}]
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n17-workspace-homes}
+spec:
+  capacity: {storage: 200Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: bp-dev, name: workspace-homes}
+  hostPath: {path: /data/workspaces/homes, type: Directory}
+  nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llmsever]}]}]}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: workspace-homes, namespace: bp-dev}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: bp-n17-workspace-homes
+  resources: {requests: {storage: 200Gi}}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n17-workspace-models}
+spec:
+  capacity: {storage: 400Gi}
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: bp-dev, name: workspace-models}
+  hostPath: {path: /data/models, type: Directory}
+  nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llmsever]}]}]}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: workspace-models, namespace: bp-dev}
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: bp-n17-workspace-models
+  resources: {requests: {storage: 400Gi}}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n17-workspace-service}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: bp-dev, name: workspace-service}
+  hostPath: {path: /data/workspaces/service, type: Directory}
+  nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llmsever]}]}]}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: workspace-service, namespace: bp-dev}
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: bp-n17-workspace-service
+  resources: {requests: {storage: 1Gi}}

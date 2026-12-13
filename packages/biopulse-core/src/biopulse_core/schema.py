@@ -438,6 +438,40 @@ Index("idx_preempt_status_created", preemption_requests.c.status, preemption_req
 Index("idx_preempt_target", preemption_requests.c.target_kind, preemption_requests.c.target_id)
 
 # ---------------------------------------------------------------------------
+# 开发环境（SPEC §17.7 C-32）：管理员维护镜像，并把一个带 JupyterLab 的 Pod 分配给模型训练者
+# ---------------------------------------------------------------------------
+workspace_images = Table(
+    "workspace_images", metadata,
+    Column("image_id", Text, primary_key=True),
+    Column("name", Text, nullable=False, unique=True),
+    Column("kind", Text, nullable=False),                 # python | java
+    Column("image", Text, nullable=False),
+    Column("description", Text, nullable=False, server_default=""),
+    Column("components", JsonType),                       # 预装组件清单（目前仅展示）
+    Column("enabled", Boolean, nullable=False, server_default="1"),
+    Column("created_by", Text, nullable=False),
+    _ts("created_at", default_now=True),
+)
+workspaces = Table(
+    "workspaces", metadata,
+    Column("workspace_id", Text, primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("owner", Text, nullable=False),                # 使用者的登录名（sub）
+    Column("tenant", Text, nullable=False),
+    Column("image_id", Text, ForeignKey("workspace_images.image_id"), nullable=False),
+    Column("cpu", Integer, nullable=False),
+    Column("memory_gb", Integer, nullable=False),
+    Column("gpumem_mb", Integer, nullable=False),         # 0 = 仅 CPU
+    Column("password_hash", Text, nullable=False),
+    Column("node_port", Integer),
+    Column("created_by", Text, nullable=False),
+    _ts("created_at", default_now=True),
+    _ts("started_at"),
+    _ts("deleted_at"),
+)
+Index("idx_workspaces_owner", workspaces.c.tenant, workspaces.c.owner)
+
+# ---------------------------------------------------------------------------
 # Transactional outbox（SPEC §9.3 P1：训练与 metrics 同事务写，Controller 轮询）
 # ---------------------------------------------------------------------------
 outbox = Table(

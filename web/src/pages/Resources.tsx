@@ -1,14 +1,15 @@
 // 资源与调度（管理员 / SRE）：GPU 实际使用（DCGM）+ 分配（K8s/HAMi）、GPU Lease 排队、批处理调度、在线并发
 import { useState } from "react";
-import { Alert, Card, Col, Descriptions, Empty, Row, Space, Statistic, Switch, Table, Tag, Tooltip, Typography } from "antd";
+import { Alert, Card, Col, Descriptions, Empty, Row, Space, Statistic, Switch, Table, Tabs, Tag, Tooltip, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { GpuAllocation, Lease, Resources as R, SchedulerSnapshot } from "../api/views";
 
 type RunningJob = SchedulerSnapshot["running_jobs"][number];
 import { fmtWait, Gauge, PageHeader, PriorityTag, RatioBar, SegmentBar } from "../components/ui";
 import { ClusterPanel } from "../components/ClusterPanel";
+import { WorkspaceAdmin } from "../components/WorkspaceAdmin";
 
 const PRIO_SEG = (m: Record<string, number>) => [
   { key: "urgent", label: "加急", color: "#e5484d", value: m.urgent ?? 0 },
@@ -73,7 +74,18 @@ function GpuPanel({ data }: { data: R["gpu"] }) {
 }
 
 
+// 两个页签：资源总览；开发环境与镜像（C-32）
 export default function Resources() {
+  const [sp, setSp] = useSearchParams();
+  return (
+    <Tabs activeKey={sp.get("tab") ?? "overview"} onChange={(k) => setSp(k === "overview" ? {} : { tab: k })} destroyInactiveTabPane items={[
+      { key: "overview", label: "资源总览", children: <ResourceOverview /> },
+      { key: "workspaces", label: "开发环境与镜像", children: <WorkspaceAdmin /> },
+    ]} />
+  );
+}
+
+function ResourceOverview() {
   const [auto, setAuto] = useState(true);
   const q = useQuery({ queryKey: ["resources"], refetchInterval: auto ? 10_000 : false,
     queryFn: async () => (await api.GET("/v1/admin/resources")).data as R });

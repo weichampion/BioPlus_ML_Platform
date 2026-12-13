@@ -1,0 +1,13 @@
+# 开发环境 · Python：PyTorch（CUDA 12.4）+ transformers + JupyterLab；uid 10001，pip install 装到 ~/.local（持久）
+FROM python:3.11-slim
+RUN sed -i 's#deb.debian.org#mirrors.tuna.tsinghua.edu.cn#g' /etc/apt/sources.list.d/*.sources && apt-get update \
+ && apt-get install -y --no-install-recommends git curl ca-certificates gcc g++ procps fonts-noto-cjk && rm -rf /var/lib/apt/lists/*
+ENV PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+RUN pip install --no-cache-dir "torch==2.6.0" "torchvision==0.21.0"
+RUN pip install --no-cache-dir "transformers==4.49.0" "accelerate>=1.2,<2" "datasets>=3,<4" rouge-score sentencepiece \
+    pandas pyarrow scikit-learn matplotlib "jupyterlab>=4.4,<5" ipywidgets
+# cuDNN 编译算子时要 dlopen libnvrtc，PyTorch 不会预加载它
+RUN for d in /usr/local/lib/python3.11/site-packages/nvidia/*/lib; do echo "$d"; done > /etc/ld.so.conf.d/nvidia-pip.conf && ldconfig
+RUN useradd -u 10001 -m -d /home/dev -s /bin/bash dev
+ENV LANG=C.UTF-8 PIP_USER=1 HF_ENDPOINT=https://hf-mirror.com
+USER 10001
