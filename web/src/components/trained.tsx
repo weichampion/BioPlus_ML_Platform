@@ -29,8 +29,8 @@ export function TrainedModels() {
           { title: "模型", render: (_, m) => <Space><b>{m.name}</b><Tag>v{m.version}</Tag></Space> },
           { title: "指标", render: (_, m) => topMetrics(m.metrics).map(([k, v]) => <Tag key={k}>{k} {fmtNum(v)}</Tag>) },
           { title: "大小", render: (_, m) => `${fmtBytes(m.info.bytes)}${m.info.files > 1 ? `，${m.info.files} 个文件` : ""}` },
-          { title: "来自", render: (_, m) => <Link to={`/runs/${m.run_id}`}>{m.run_name}</Link> },
-          { title: "在代码里的位置", render: (_, m) => <Typography.Text code copyable>{m.path}</Typography.Text> },
+          { title: "训练运行", render: (_, m) => <Link to={`/runs/${m.run_id}`}>{m.run_name}</Link> },
+          { title: "代码里的路径", render: (_, m) => <Typography.Text code copyable>{m.path}</Typography.Text> },
           { title: "保存", render: (_, m) => `${m.created_by} · ${new Date(m.created_at).toLocaleString()}` },
           { title: "", fixed: "right", render: (_, m) => <Space>
             <InferRun model={m} button={<Button type="primary" size="small">推理</Button>} />

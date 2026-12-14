@@ -8,6 +8,7 @@
 - 本地上传的代码包（C-36）由 `run-store` 解压、检查和构建；`examples/package/` 是页面上“下载示例代码包”的内容，改动后重新打包到 `web/public/samples/code-package-example.zip`。
 - 镜像构建（`overlays/node13/buildkit.yaml`）：`/data/workspaces/service/` 里还要有 `buildctl`（取自 BuildKit 镜像）和 `py/`（自带的 musl 版 Python，让任何镜像都能执行 `runjob.py`）：
   `docker run --rm -v /data/workspaces/service/py:/o python:3.13-alpine sh -c 'mkdir -p /o/lib /o/usr/local/bin /o/usr/local/lib; cp /lib/ld-musl-x86_64.so.1 /o/lib/; cp -L /usr/lib/lib{ffi,z,bz2,lzma,ssl,crypto,expat}.so* /usr/local/lib/libpython3.13.so.1.0 /o/lib/; cp /usr/local/bin/python3.13 /o/usr/local/bin/; cp -r /usr/local/lib/python3.13 /o/usr/local/lib/'`
+- `Dockerfile.package-base` → `192.168.1.17:30500/notebook/python:1.0-build`：给代码包自己的 `Dockerfile` 用的基础镜像（带 PyTorch / CUDA）。不要直接 `FROM notebook/python:1.0`：它把 pip 包装到个人目录，运行时换了用户就看不到。
 - `examples/<kind>/`：首次启动时复制到用户的 `~/examples`。BART 示例的数据不进仓库，用 `python prepare.py --cnn` 生成。
 
 要预装组件：新增一个 `FROM` 现有镜像的 Dockerfile，推到同一仓库，再到“资源与调度 → 开发环境与镜像”添加。镜像必须能以 uid 10001 运行，且有 `python3` 和 `jupyter-lab`。

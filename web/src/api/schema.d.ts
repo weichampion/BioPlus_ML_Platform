@@ -1416,7 +1416,7 @@ export interface components {
             max_hours: number;
             /**
              * Model Name
-             * @description 成功后把模型存入模型库，版本号自动递增
+             * @description 成功后把模型存入模型库，版本号递增
              */
             model_name?: string | null;
             /**

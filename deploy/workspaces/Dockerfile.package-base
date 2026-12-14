@@ -1,0 +1,6 @@
+# 代码包自己的 Dockerfile 用的基础镜像（C-36）：和平台 Python 环境相同，但 pip 装到系统目录，构建时是 root
+FROM 192.168.1.17:30500/notebook/python:1.0
+USER root
+ENV PIP_USER=0
+WORKDIR /app
+CMD ["python", "main.py"]

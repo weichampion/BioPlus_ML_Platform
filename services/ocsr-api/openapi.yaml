@@ -4282,7 +4282,7 @@ components:
             pattern: ^\w[\w.-]{0,59}$
           - type: 'null'
           title: Model Name
-          description: 成功后把模型存入模型库，版本号自动递增
+          description: 成功后把模型存入模型库，版本号递增
         model_path:
           anyOf:
           - type: string

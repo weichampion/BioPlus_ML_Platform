@@ -190,7 +190,7 @@ def compose(b, base):
     if not isinstance(env, dict) or any(not re.fullmatch(r"[A-Za-z_]\w*", str(k)) or "\n" in str(v) for k, v in env.items()): raise Bad("build.env 写得不对：应为 名称: 值")
     if any(not re.fullmatch(r"[\w.+:=~-]+", x) for x in apt): raise Bad("build.apt 写得不对：应为系统包名列表")
     if any("\n" in x for x in items("pip")) or (req and ("\n" in str(req) or not clean_name(str(req)))): raise Bad("build.pip / build.requirements 写得不对")
-    pip = f"PIP_INDEX_URL={PIP_INDEX} pip install --no-cache-dir --disable-pip-version-check"
+    pip = f"PIP_USER=0 PIP_INDEX_URL={PIP_INDEX} pip install --no-cache-dir --disable-pip-version-check"
     out = [f"FROM {base}", "USER root", "WORKDIR /app"]
     if apt: out.append(f"RUN apt-get update && apt-get install -y --no-install-recommends {' '.join(apt)} && rm -rf /var/lib/apt/lists/*")
     if items("pip"): out.append(f"RUN {pip} {shlex.join(items('pip'))}")

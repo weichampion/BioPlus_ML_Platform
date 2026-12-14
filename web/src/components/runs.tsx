@@ -192,7 +192,7 @@ export function UploadRun() {
           <Typography.Paragraph type="secondary" style={{ marginTop: 16, marginBottom: 4 }}>代码包要能直接在 Pod 里运行，满足一种即可：</Typography.Paragraph>
           <ul style={{ margin: 0, paddingLeft: 20, color: "rgba(0,0,0,.65)" }}>
             <li>最外层有启动文件（如 <Typography.Text code>train.py</Typography.Text>），依赖写在 <Typography.Text code>requirements.txt</Typography.Text></li>
-            <li>最外层有 <Typography.Text code>Dockerfile</Typography.Text>，并用 WORKDIR 指定代码目录</li>
+            <li>最外层有 <Typography.Text code>Dockerfile</Typography.Text>，并用 WORKDIR 指定代码目录；需要 PyTorch 可以写 <Typography.Text code copyable>FROM 192.168.1.17:30500/notebook/python:1.0-build</Typography.Text></li>
             <li>用 <Typography.Text code>ptp.yaml</Typography.Text> 或 <Typography.Text code>biopulse.yaml</Typography.Text> 写明启动命令、依赖和资源</li>
           </ul>
           <div style={{ marginTop: 8 }}><a href="/samples/code-package-example.zip" download>下载示例代码包</a></div>
