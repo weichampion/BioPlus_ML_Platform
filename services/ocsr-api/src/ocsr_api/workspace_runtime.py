@@ -347,7 +347,8 @@ class WorkspaceRuntime:
         tpl["spec"]["containers"][0].update(
             ports=[{"containerPort": port}],
             # 启动时查得勤，尽快放行等着的请求；就绪后放慢，少刷用户程序的日志
-            startupProbe={**probe, "periodSeconds": 2, "timeoutSeconds": 5, "failureThreshold": SERVICE_START_S // 2 + 60},
+            startupProbe={**probe, "periodSeconds": 2, "timeoutSeconds": 5,
+                          "failureThreshold": SERVICE_START_S // 2 + 60},
             readinessProbe={**probe, "periodSeconds": 15, "timeoutSeconds": 10, "failureThreshold": 4})
         tpl["spec"]["terminationGracePeriodSeconds"] = 30
         self._submit(sid, svc, tpl, RUN_LABEL, f"model service {svc['name']}")
