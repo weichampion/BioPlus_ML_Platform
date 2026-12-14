@@ -5,14 +5,17 @@
 
 指标：标准输出里形如 {'loss': 1.2, 'epoch': 0.5} 的字典或 JSON 自动记录（transformers 的 Trainer 默认就这样打印），
 自己的代码 print(json.dumps({"step": 10, "loss": 1.2})) 即可。
+
+在线接口（C-38，RUN_SERVICE=1）也用它启动：同一个 /job 会反复启动，依赖和工作目录沿用，日志每次从头记。
 """
 import ast, json, math, os, re, shlex, shutil, signal, stat, subprocess, sys, time
 
 JOB = os.environ.get("JOB_DIR", "/job"); WORK = f"{JOB}/work"; CWD = os.environ.get("RUN_WORKDIR") or WORK
 CMD, SMOKE, LIMIT = os.environ.get("RUN_COMMAND", ""), os.environ.get("RUN_SMOKE", "").strip(), float(os.environ.get("RUN_MAX_SECONDS", "43200"))
 MAX_LOG, MAX_POINTS = 20 * 2**20, 5000
-log = open(f"{JOB}/log.txt", "ab", buffering=0)
-st = {"phase": "preparing", "started_at": time.time()}
+SERVICE = bool(os.environ.get("RUN_SERVICE"))
+log = open(f"{JOB}/log.txt", "wb" if SERVICE and (sys.argv[1:2] == ["seed"] or not os.environ.get("RUN_SEEDED")) else "ab", buffering=0)
+st = {"phase": "preparing", "started_at": time.time(), **({"start": os.environ.get("RUN_START")} if SERVICE else {})}
 proc, stopping, points, saved = None, False, 0, 0.0
 
 
@@ -155,7 +158,7 @@ def seed(src):
 signal.signal(signal.SIGTERM, on_term)
 if sys.argv[1:2] == ["seed"]:
     save()
-    try: seed(sys.argv[2])
+    try: os.path.exists(f"{JOB}/base.json") and SERVICE or seed(sys.argv[2])
     except OSError as e: end("failed", f"准备代码目录失败：{e}", 1)
     sys.exit(0)
 if os.environ.get("RUN_SEEDED"):
@@ -172,5 +175,8 @@ if SMOKE:                                                      # 在副本里试
     finally: shutil.rmtree(f"{JOB}/smoke", ignore_errors=True)
     say("试跑通过")
 save(main_started_at=time.time())
+if SERVICE:
+    step("running", "启动服务", CMD, CWD)
+    end("failed", "服务进程自己退出了：启动命令要一直运行，不能执行完就结束", 1)
 step("running", "正式运行", CMD, CWD, main=True, deadline=time.time() + LIMIT)
 end("succeeded")

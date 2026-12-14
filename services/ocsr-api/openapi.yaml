@@ -3868,6 +3868,412 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/model-services:
+    post:
+      tags:
+      - model-services
+      summary: Create Service
+      description: 部署为在线接口并立即启动一次。返回的 api_key 只显示这一次。
+      operationId: create_service_v1_model_services_post
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceBody'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - model-services
+      summary: List Services
+      description: state：ready 可以立即响应 | starting | queued 等显存 | asleep 空闲已停，有请求会自动启动
+        | off 已停用 | failed
+      operationId: list_services_v1_model_services_get
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/model-services/{service_id}:
+    patch:
+      tags:
+      - model-services
+      summary: Change Service
+      description: 换模型版本或改设置，调用地址和密钥不变；正在运行的会重启，期间的请求会等待。
+      operationId: change_service_v1_model_services__service_id__patch
+      parameters:
+      - name: service_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Service Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServicePatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - model-services
+      summary: Delete Service
+      description: 接口立即不可用；模型本身不受影响。
+      operationId: delete_service_v1_model_services__service_id__delete
+      parameters:
+      - name: service_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Service Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/model-services/{service_id}/start:
+    post:
+      tags:
+      - model-services
+      summary: Start Service
+      description: 启用并立即启动；启动失败过的也用它重试。
+      operationId: start_service_v1_model_services__service_id__start_post
+      parameters:
+      - name: service_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Service Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/model-services/{service_id}/stop:
+    post:
+      tags:
+      - model-services
+      summary: Stop Service
+      description: 停用：归还显存，之后的请求会被拒绝，直到再次启动。
+      operationId: stop_service_v1_model_services__service_id__stop_post
+      parameters:
+      - name: service_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Service Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/model-services/{service_id}/key:
+    post:
+      tags:
+      - model-services
+      summary: Reset Key
+      description: 换新的调用密钥，旧的立即失效；只显示这一次。
+      operationId: reset_key_v1_model_services__service_id__key_post
+      parameters:
+      - name: service_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Service Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/model-services/{service_id}/log:
+    get:
+      tags:
+      - model-services
+      summary: Service Log
+      description: 最近一次启动的日志
+      operationId: service_log_v1_model_services__service_id__log_get
+      parameters:
+      - name: service_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Service Id
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: -100000
+          title: Offset
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
 components:
   schemas:
     ApiKeyBody:
@@ -4322,6 +4728,122 @@ components:
       required:
       - name
       title: SaveModelBody
+    ServiceBody:
+      properties:
+        command:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Command
+          description: 启动命令，要监听环境变量 PORT 的端口
+        port:
+          type: integer
+          maximum: 65535.0
+          minimum: 1024.0
+          title: Port
+          default: 8000
+        health:
+          type: string
+          maxLength: 200
+          pattern: ^(/[\w./-]*)?$
+          title: Health
+          description: 就绪检查路径；空 = 只看端口
+          default: ''
+        cpu:
+          type: integer
+          maximum: 8.0
+          minimum: 1.0
+          title: Cpu
+          default: 2
+        memory_gb:
+          type: integer
+          maximum: 16.0
+          minimum: 2.0
+          title: Memory Gb
+          default: 4
+        gpumem_mb:
+          type: integer
+          maximum: 12288.0
+          minimum: 0.0
+          title: Gpumem Mb
+          description: 0 = 不用 GPU
+          default: 2048
+        idle_minutes:
+          type: integer
+          maximum: 1440.0
+          minimum: 5.0
+          title: Idle Minutes
+          description: 这么久没有请求就停掉，下次请求自动启动
+          default: 10
+        name:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9-]{0,39}$
+          title: Name
+          description: 调用地址的一部分：/v1/serve/<name>/
+        model_id:
+          type: string
+          title: Model Id
+      type: object
+      required:
+      - command
+      - name
+      - model_id
+      title: ServiceBody
+    ServicePatch:
+      properties:
+        command:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Command
+          description: 启动命令，要监听环境变量 PORT 的端口
+        port:
+          type: integer
+          maximum: 65535.0
+          minimum: 1024.0
+          title: Port
+          default: 8000
+        health:
+          type: string
+          maxLength: 200
+          pattern: ^(/[\w./-]*)?$
+          title: Health
+          description: 就绪检查路径；空 = 只看端口
+          default: ''
+        cpu:
+          type: integer
+          maximum: 8.0
+          minimum: 1.0
+          title: Cpu
+          default: 2
+        memory_gb:
+          type: integer
+          maximum: 16.0
+          minimum: 2.0
+          title: Memory Gb
+          default: 4
+        gpumem_mb:
+          type: integer
+          maximum: 12288.0
+          minimum: 0.0
+          title: Gpumem Mb
+          description: 0 = 不用 GPU
+          default: 2048
+        idle_minutes:
+          type: integer
+          maximum: 1440.0
+          minimum: 5.0
+          title: Idle Minutes
+          description: 这么久没有请求就停掉，下次请求自动启动
+          default: 10
+        model_id:
+          type: string
+          title: Model Id
+      type: object
+      required:
+      - command
+      - model_id
+      title: ServicePatch
     StartBody:
       properties:
         gpumem_mb:

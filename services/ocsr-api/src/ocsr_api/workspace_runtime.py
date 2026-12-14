@@ -12,13 +12,15 @@ import json
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 
 SA_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
-LABEL, RUN_LABEL = "biopulse.ai/workspace", "biopulse.ai/code-run"
+LABEL, RUN_LABEL, START_LABEL = "biopulse.ai/workspace", "biopulse.ai/code-run", "biopulse.ai/start"
 LAB_PORT = 8889
+SERVICE_START_S = 900                                    # 在线接口从建出 Pod 到就绪最多这么久
 TRAINED = ("runs", "/data/trained", True, "trained")    # 训练产出的模型（C-37），所有开发环境和运行只读可见
 PY, RUNJOB = "/opt/notebook/py", "/opt/notebook/runjob.py"
 # 不依赖镜像内容的 Python（musl 版解释器 + 自带加载器），见 deploy/workspaces/README.md
@@ -56,7 +58,8 @@ def gpu_shortage(blocked: str, mb: int) -> str | None:
     if not holders:
         return None
     names = {"其他开发环境" if h.startswith(("lease:ws-", "notebook(")) else h.split("(")[0].removeprefix("lease:")
-             if not h.startswith("lease:run-") else "正式运行" for h in holders}
+             if not h.startswith(("lease:run-", "lease:svc-"))
+             else "正式运行" if h.startswith("lease:run-") else "在线接口" for h in holders}
     left = max(0, mb - int(m[1])) / 1024
     hint = f"目前最多还能申请 {int(left * 10) / 10} GB，" if left >= 1 else "目前没有可用显存，"
     return f"显存不足：申请 {mb / 1024:.1f} GB，{hint}占用者：{'、'.join(sorted(names))}"
@@ -68,7 +71,7 @@ class StoreRejected(WorkspaceError):
 
 class WorkspaceRuntime:
     poll_s = 0.7
-    lab_transport = None                                 # 测试用：替换访问 Pod 的 HTTP 传输层
+    lab_transport = serve_transport = None               # 测试用：替换访问 Pod 的 HTTP 传输层
 
     def __init__(self, namespace: str, arbiter_url: str, node: str, public_host: str, *,
                  k8s: httpx.Client | None = None, arbiter: httpx.Client | None = None, idle_s: int = 1800,
@@ -122,7 +125,8 @@ class WorkspaceRuntime:
                "IPYTHONDIR": "/tmp/ipython", "OMP_NUM_THREADS": str(run["cpu"]), "TOKENIZERS_PARALLELISM": "false",  # noqa: S108
                "RUN_COMMAND": run["command"], "RUN_SMOKE": run["smoke_command"] or "",
                "RUN_MAX_SECONDS": str(run["max_hours"] * 3600)}
-        rid, job = run["run_id"], ("runs", "/job", False, f"{run['run_id']}/job")
+        rid, job = run["run_id"], ("runs", "/job", False, f"{run.get('store_id') or run['run_id']}/job")
+        env.update(run.get("env") or {})
         if run["code"].get("model_dir"):                 # 用训练好的模型（C-37）
             env["MODEL_DIR"] = run["code"]["model_dir"]
             env["MODEL_FILE"] = run["code"].get("model_file") or ""
@@ -313,6 +317,76 @@ class WorkspaceRuntime:
         if run["gpumem_mb"] or self._k8s("GET", f"/apis/batch/v1/namespaces/{self.ns}/jobs/{rid}", ok=(404,)):
             return "starting", "正在创建 Pod"
         return "gone", "Pod 已不存在"
+
+    # ---------------------------------------------------------------- 在线接口（C-38）
+    def ensure_endpoint(self, sid: str, port: int) -> None:
+        """集群内的固定地址；外部只能经平台代理访问，所以不开 NodePort"""
+        path = f"/api/v1/namespaces/{self.ns}/services"
+        svc = self._k8s("GET", f"{path}/{sid}", ok=(404,))
+        if svc and svc["spec"]["ports"][0]["port"] == port:
+            return
+        if svc:
+            self._k8s("DELETE", f"{path}/{sid}", ok=(404,))
+        self._k8s("POST", path, json={
+            "apiVersion": "v1", "kind": "Service", "metadata": {"name": sid, "labels": {RUN_LABEL: sid}},
+            "spec": {"type": "ClusterIP", "selector": {RUN_LABEL: sid}, "ports": [{"port": port, "targetPort": port}]}})
+
+    def serve_url(self, sid: str, port: int) -> str:
+        return f"http://{sid}.{self.ns}.svc.cluster.local:{port}"
+
+    def start_service(self, svc: dict) -> None:
+        """svc = 训练那次运行的字段 + service_id / port / health / start；start 区分同一个接口的每次启动"""
+        sid, port = svc["run_id"], svc["port"]
+        self.stop(sid)                                   # 上次留下的 Job
+        self._require_quota(svc)
+        self.ensure_endpoint(sid, port)
+        tpl = self.run_template({**svc, "env": {"RUN_SERVICE": "1", "RUN_START": svc["start"],
+                                                "PORT": str(port), "HOST": "0.0.0.0"}})  # noqa: S104
+        tpl["metadata"]["labels"].update({"app": "model-service", START_LABEL: svc["start"]})
+        probe = {"httpGet": {"path": svc["health"], "port": port}} if svc["health"] else {"tcpSocket": {"port": port}}
+        tpl["spec"]["containers"][0].update(
+            ports=[{"containerPort": port}],
+            readinessProbe={**probe, "periodSeconds": 2, "timeoutSeconds": 5, "failureThreshold": 5})
+        tpl["spec"]["terminationGracePeriodSeconds"] = 30
+        self._submit(sid, svc, tpl, RUN_LABEL, f"model service {svc['name']}")
+
+    def service_state(self, svc: dict) -> tuple[str, str]:
+        """(queued 还没有 Pod | starting | stuck 太久没就绪 | ready | gone, 说明)"""
+        sid, reason = svc["run_id"], ""
+        lease = None
+        if svc["gpumem_mb"]:
+            lease = max((x for x in self._leases() if x["holder"] == sid), key=lambda x: x.get("created_at") or 0,
+                        default=None)
+            if lease and lease["state"] == "QUEUED":
+                why = gpu_shortage(str(lease.get("blocked") or ""), svc["gpumem_mb"])
+                return "queued", why or "正在腾出显存，请稍候"
+            if lease and lease["state"] not in ACTIVE_LEASE:
+                reason = str(lease.get("end_reason") or "")
+        pods = self._k8s("GET", f"/api/v1/namespaces/{self.ns}/pods",
+                         params={"labelSelector": f"{RUN_LABEL}={sid},{START_LABEL}={svc['start']}"})
+        for pod in (pods or {}).get("items", []):
+            st = pod.get("status", {})
+            if pod["metadata"].get("deletionTimestamp"):
+                return "gone", "Pod 已被删除"
+            cs = ((st.get("containerStatuses") or [{}])[0].get("state")) or {}
+            if st.get("phase") in ("Succeeded", "Failed"):
+                end = cs.get("terminated") or {}
+                if end.get("reason") == "OOMKilled" or end.get("exitCode") == 137:
+                    return "gone", "内存不足，进程被系统结束：请多申请一些内存"
+                return "gone", st.get("message") or "服务进程已退出"
+            if any(c["type"] == "Ready" and c["status"] == "True" for c in st.get("conditions") or []):
+                return "ready", ""
+            for x in [*(st.get("initContainerStatuses") or []), *(st.get("containerStatuses") or [])]:
+                wait = (x.get("state") or {}).get("waiting") or {}
+                if wait.get("reason") in FATAL_WAIT:
+                    return "starting", f"{wait['reason']}：{wait.get('message', '')[:200]}"
+            age = time.time() - datetime.fromisoformat(pod["metadata"]["creationTimestamp"]).timestamp()
+            return ("stuck" if age > SERVICE_START_S else "starting",
+                    "正在加载模型" if cs.get("running") else "正在拉取镜像或启动")
+        if lease and lease["state"] in ACTIVE_LEASE or not svc["gpumem_mb"] and self._k8s(
+                "GET", f"/apis/batch/v1/namespaces/{self.ns}/jobs/{sid}", ok=(404,)):
+            return "queued", "正在创建 Pod"
+        return "gone", reason or "Pod 已不存在"
 
     def store(self, method: str, path: str, **kw) -> dict:
         """17 号机上的快照 / 日志 / 结果服务（deploy/workspaces/runstore.py）"""

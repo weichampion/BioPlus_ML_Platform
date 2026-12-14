@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import type { TrainedModel } from "../api/views";
 import { useAuth } from "../auth";
+import { DeployModel, ModelServices } from "./services";
 import { fmtBytes, fmtNum, InferRun, modelLabel, topMetrics, useTrainedModels } from "./runs";
 import { workspaceError } from "./workspaces";
 
@@ -24,6 +25,7 @@ export function TrainedModels() {
   return (
     <>
       {q.isError && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={workspaceError(q.error)} />}
+      <ModelServices />
       <Table<TrainedModel> rowKey="model_id" loading={q.isPending} dataSource={q.data?.items ?? []} pagination={{ pageSize: 20, hideOnSinglePage: true }} scroll={{ x: "max-content" }}
         locale={{ emptyText: "还没有模型；在“开发环境”里上传代码包或提交正式运行，成功后模型会出现在这里" }} columns={[
           { title: "模型", render: (_, m) => <Space><b>{m.name}</b><Tag>v{m.version}</Tag></Space> },
@@ -34,6 +36,7 @@ export function TrainedModels() {
           { title: "保存", render: (_, m) => `${m.created_by} · ${new Date(m.created_at).toLocaleString()}` },
           { title: "", fixed: "right", render: (_, m) => <Space>
             <InferRun model={m} button={<Button type="primary" size="small">推理</Button>} />
+            <DeployModel model={m} button={<Button size="small">部署为在线接口</Button>} />
             <Button size="small" onClick={() => void download(m)}>下载</Button>
             {(claims?.sub === m.created_by || claims?.roles?.includes("admin")) && <Button size="small" onClick={() => remove(m)}>删除</Button>}</Space> },
         ]} />

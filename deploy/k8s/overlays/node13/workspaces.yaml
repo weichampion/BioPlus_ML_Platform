@@ -84,14 +84,14 @@ spec:
   volumeName: bp-n17-workspace-service
   resources: {requests: {storage: 1Gi}}
 ---
-# 平台后端代浏览器访问工作区的 Jupyter 服务（C-34）
+# 平台后端代浏览器访问工作区的 Jupyter 服务（C-34）、转发在线接口的请求（C-38，端口由代码包决定）
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: ocsr-api-to-workspaces, namespace: bp-online}
 spec:
   podSelector: {matchLabels: {app: ocsr-api}}
   policyTypes: [Egress]
-  egress: [{to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-dev}}}], ports: [{port: 8889}, {port: 8010}]}]
+  egress: [{to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-dev}}}], ports: [{port: 1024, endPort: 65535}]}]
 ---
 # 正式运行（C-35）的快照 / 日志 / 结果
 apiVersion: v1

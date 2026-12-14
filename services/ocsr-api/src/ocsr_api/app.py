@@ -24,7 +24,19 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import metrics
-from .routers import admin, code_runs, datasets, infer, jobs, notebooks, review, scheduling, uploads, workspaces
+from .routers import (
+    admin,
+    code_runs,
+    datasets,
+    infer,
+    jobs,
+    model_services,
+    notebooks,
+    review,
+    scheduling,
+    uploads,
+    workspaces,
+)
 from .state import AppState, build_state
 
 log = logging.getLogger("ocsr-api")
@@ -41,7 +53,7 @@ def create_app(settings: Settings | None = None, state: AppState | None = None) 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.bp = state or build_state(settings)
-        background = code_runs.start_background(app.state.bp)
+        background = code_runs.start_background(app.state.bp, model_services.sync_all)
         yield
         background.set()
         app.state.bp.close()
@@ -122,7 +134,7 @@ def create_app(settings: Settings | None = None, state: AppState | None = None) 
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     for r in (infer.router, jobs.router, uploads.router, review.router, admin.router, datasets.router,
-              scheduling.router, workspaces.router, notebooks.router, code_runs.router):
+              scheduling.router, workspaces.router, notebooks.router, code_runs.router, model_services.router):
         app.include_router(r)
     return app
 

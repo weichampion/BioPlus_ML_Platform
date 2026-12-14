@@ -213,8 +213,13 @@ export interface RunPreview { files: number; bytes: number; max_bytes: number; s
   config: { command?: string; smoke?: string; gpumem_gb?: number; cpu?: number; memory_gb?: number; max_hours?: number; infer?: string; model?: { name?: string; path?: string } } }
 /** 正式运行产出的模型（C-37） */
 export interface TrainedModel { model_id: string; name: string; version: number; run_id: string; run_name: string; path: string; infer_command: string | null;
+  serve: { command: string; port?: number; health?: string } | null;
   info: { source_path: string; files: number; bytes: number; sha256: string; main_file: string | null }; metrics: Record<string, number> | null;
   cpu: number; memory_gb: number; gpumem_mb: number; created_by: string; created_at: string }
+/** 训练产出的模型部署成的在线接口（C-38） */
+export interface ModelService { service_id: string; name: string; model_id: string; model_name: string; model_version: number; command: string; port: number; health: string;
+  cpu: number; memory_gb: number; gpumem_mb: number; idle_minutes: number; state: "ready" | "starting" | "stuck" | "queued" | "asleep" | "off" | "failed" | "updating" | "unknown"; detail: string;
+  last_used_at: string | null; created_by: string; created_at: string }
 /** 本地上传的代码包（C-36）；deploy.reason 不为空 = 不能在 Pod 里运行 */
 export interface CodePackage extends RunPreview { package_id: string; name: string;
   deploy: { mode: "direct" | "dockerfile" | "compose"; dockerfile: string | null; kind: WorkspaceKind; reason: string | null } }

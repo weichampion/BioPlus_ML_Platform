@@ -1147,6 +1147,134 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/model-services": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Services
+         * @description state：ready 可以立即响应 | starting | queued 等显存 | asleep 空闲已停，有请求会自动启动 | off 已停用 | failed
+         */
+        get: operations["list_services_v1_model_services_get"];
+        put?: never;
+        /**
+         * Create Service
+         * @description 部署为在线接口并立即启动一次。返回的 api_key 只显示这一次。
+         */
+        post: operations["create_service_v1_model_services_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/model-services/{service_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Service
+         * @description 接口立即不可用；模型本身不受影响。
+         */
+        delete: operations["delete_service_v1_model_services__service_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Change Service
+         * @description 换模型版本或改设置，调用地址和密钥不变；正在运行的会重启，期间的请求会等待。
+         */
+        patch: operations["change_service_v1_model_services__service_id__patch"];
+        trace?: never;
+    };
+    "/v1/model-services/{service_id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Service
+         * @description 启用并立即启动；启动失败过的也用它重试。
+         */
+        post: operations["start_service_v1_model_services__service_id__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/model-services/{service_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Service
+         * @description 停用：归还显存，之后的请求会被拒绝，直到再次启动。
+         */
+        post: operations["stop_service_v1_model_services__service_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/model-services/{service_id}/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset Key
+         * @description 换新的调用密钥，旧的立即失效；只显示这一次。
+         */
+        post: operations["reset_key_v1_model_services__service_id__key_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/model-services/{service_id}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Service Log
+         * @description 最近一次启动的日志
+         */
+        get: operations["service_log_v1_model_services__service_id__log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1441,6 +1569,97 @@ export interface components {
             name: string;
             /** Path */
             path?: string | null;
+        };
+        /** ServiceBody */
+        ServiceBody: {
+            /**
+             * Command
+             * @description 启动命令，要监听环境变量 PORT 的端口
+             */
+            command: string;
+            /**
+             * Port
+             * @default 8000
+             */
+            port: number;
+            /**
+             * Health
+             * @description 就绪检查路径；空 = 只看端口
+             * @default
+             */
+            health: string;
+            /**
+             * Cpu
+             * @default 2
+             */
+            cpu: number;
+            /**
+             * Memory Gb
+             * @default 4
+             */
+            memory_gb: number;
+            /**
+             * Gpumem Mb
+             * @description 0 = 不用 GPU
+             * @default 2048
+             */
+            gpumem_mb: number;
+            /**
+             * Idle Minutes
+             * @description 这么久没有请求就停掉，下次请求自动启动
+             * @default 10
+             */
+            idle_minutes: number;
+            /**
+             * Name
+             * @description 调用地址的一部分：/v1/serve/<name>/
+             */
+            name: string;
+            /** Model Id */
+            model_id: string;
+        };
+        /** ServicePatch */
+        ServicePatch: {
+            /**
+             * Command
+             * @description 启动命令，要监听环境变量 PORT 的端口
+             */
+            command: string;
+            /**
+             * Port
+             * @default 8000
+             */
+            port: number;
+            /**
+             * Health
+             * @description 就绪检查路径；空 = 只看端口
+             * @default
+             */
+            health: string;
+            /**
+             * Cpu
+             * @default 2
+             */
+            cpu: number;
+            /**
+             * Memory Gb
+             * @default 4
+             */
+            memory_gb: number;
+            /**
+             * Gpumem Mb
+             * @description 0 = 不用 GPU
+             * @default 2048
+             */
+            gpumem_mb: number;
+            /**
+             * Idle Minutes
+             * @description 这么久没有请求就停掉，下次请求自动启动
+             * @default 10
+             */
+            idle_minutes: number;
+            /** Model Id */
+            model_id: string;
         };
         /** StartBody */
         StartBody: {
@@ -4209,6 +4428,292 @@ export interface operations {
             };
             path: {
                 model_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_services_v1_model_services_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_service_v1_model_services_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServiceBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_service_v1_model_services__service_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path: {
+                service_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_service_v1_model_services__service_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path: {
+                service_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServicePatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_service_v1_model_services__service_id__start_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path: {
+                service_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_service_v1_model_services__service_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path: {
+                service_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_key_v1_model_services__service_id__key_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path: {
+                service_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    service_log_v1_model_services__service_id__log_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+            };
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path: {
+                service_id: string;
             };
             cookie?: never;
         };

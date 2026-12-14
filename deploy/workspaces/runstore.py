@@ -101,11 +101,16 @@ def config(src):
 
 
 def usage(c):
-    """model：训练完存哪个模型（路径，或 {name, path}）；infer：之后用模型推理的命令"""
+    """model：训练完存哪个模型（路径，或 {name, path}）；infer：之后用模型推理的命令；serve：部署成在线接口时的启动命令（或 {command, port, health}）"""
     m = c.get("model"); m = {"path": m} if isinstance(m, str) else m or {}
     if not isinstance(m, dict): raise Bad("biopulse.yaml 写得不对：model 应为路径，或 name / path")
     out = {k: str(m[k]) for k in ("name", "path") if m.get(k)}
-    return {**({"model": out} if out else {}), **({"infer": str(c["infer"])} if c.get("infer") else {})}
+    s = c.get("serve"); s = {"command": s} if isinstance(s, str) else s or {}
+    if not isinstance(s, dict) or (s and not s.get("command")): raise Bad("biopulse.yaml 写得不对：serve 应为启动命令，或 command / port / health")
+    if s:
+        try: s = {"command": str(s["command"]), **({"port": int(s["port"])} if s.get("port") else {}), **({"health": str(s["health"] or "")} if "health" in s else {})}
+        except (TypeError, ValueError): raise Bad("biopulse.yaml 写得不对：serve.port 应为端口号") from None
+    return {**({"model": out} if out else {}), **({"infer": str(c["infer"])} if c.get("infer") else {}), **({"serve": s} if s else {})}
 
 
 def preview(ws, rel):
@@ -407,7 +412,7 @@ def create(body):
             m = {"files": len(files), "bytes": total, "skipped": dirs[:50], "skipped_links": links[:50]}
             if up:
                 with open(f"{RUNS}/{up}/name") as f: m["package_name"] = f.read()
-            if (c := config(src)).get("infer"): m["infer"] = c["infer"]
+            c = config(src); m.update({k: c[k] for k in ("infer", "serve") if c.get(k)})
             if home: copy_site(home, f"{d}/job/site")
             if up and (how := plan(src))["reason"]: raise Bad(how["reason"])
             if up and how["mode"] != "direct":

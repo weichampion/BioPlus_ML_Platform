@@ -518,6 +518,31 @@ trained_models = Table(                                   # 正式运行产出�
     UniqueConstraint("name", "version", name="uq_trained_models_name_version"),
 )
 
+model_services = Table(                                   # 训练产出的模型部署成的在线接口（C-38）
+    "model_services", metadata,
+    Column("service_id", Text, primary_key=True),
+    Column("name", Text, nullable=False, unique=True),    # 调用地址 /v1/serve/<name>/；删除后改名，让出这个名字
+    Column("tenant", Text, nullable=False),
+    Column("model_id", Text, ForeignKey("trained_models.model_id"), nullable=False),
+    Column("store_id", Text, nullable=False),             # 代码和依赖的副本在 runs/<store_id>/，每次启动沿用
+    Column("command", Text, nullable=False),
+    Column("port", Integer, nullable=False),
+    Column("health", Text, nullable=False),               # 就绪检查的路径；空 = 端口能连上就算就绪
+    Column("cpu", Integer, nullable=False),
+    Column("memory_gb", Integer, nullable=False),
+    Column("gpumem_mb", Integer, nullable=False),         # 0 = 仅 CPU
+    Column("idle_minutes", Integer, nullable=False),      # 这么久没有请求就停掉 Pod，下次请求再启动
+    Column("key_sha256", Text, nullable=False),           # 调用密钥，只存哈希
+    Column("status", Text, nullable=False),               # on | off（手动停用） | failed（启动不了，等人处理）
+    Column("reason", Text),
+    _ts("started_at"),                                    # 空 = 现在没有 Pod
+    _ts("ready_at"),
+    _ts("last_used_at"),
+    Column("created_by", Text, nullable=False),
+    _ts("created_at", default_now=True),
+    _ts("deleted_at"),
+)
+
 # ---------------------------------------------------------------------------
 # Transactional outbox（SPEC §9.3 P1：训练与 metrics 同事务写，Controller 轮询）
 # ---------------------------------------------------------------------------

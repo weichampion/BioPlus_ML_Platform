@@ -22,7 +22,7 @@ import httpx
 from biopulse_core.audit import write_audit
 from biopulse_core.db import utcnow
 from biopulse_core.errors import ApiError
-from biopulse_core.schema import code_runs, trained_models, workspace_images, workspaces
+from biopulse_core.schema import code_runs, model_services, trained_models, workspace_images, workspaces
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -132,7 +132,7 @@ def _advance(st: AppState, run: dict) -> dict:
     return {**_run(st, rid), "phase": "starting", "phase_detail": "镜像已构建，正在创建 Pod"}
 
 
-def start_background(st: AppState) -> threading.Event:
+def start_background(st: AppState, *also) -> threading.Event:
     """没有人看页面时也要推进：构建完的起 Pod，跑完的记下结果、存模型。"""
     stop = threading.Event()
 
@@ -147,6 +147,8 @@ def start_background(st: AppState) -> threading.Event:
                 for r in rows:
                     with contextlib.suppress(WorkspaceError, ApiError):
                         _sync(st, dict(r))
+                for tick in also:
+                    tick(st)
             except Exception:  # 线程不能退出，否则之后构建的都不会运行
                 log.exception("advance code runs")
     threading.Thread(target=loop, name="code-runs", daemon=True).start()
@@ -524,7 +526,8 @@ def list_models(p: Principal = Depends(principal), st: AppState = Depends(get_st
         rows = [dict(r) for r in conn.execute(
             q.order_by(trained_models.c.created_at.desc(), trained_models.c.version.desc()).limit(500)).mappings()]
     return {"items": [{**r, "path": f"/data/trained/{r['name']}/v{r['version']}",
-                       "infer_command": r.pop("code").get("infer")} for r in rows if r["info"]]}
+                       "serve": r["code"].get("serve"), "infer_command": r.pop("code").get("infer")}
+                      for r in rows if r["info"]]}
 
 
 @router.delete("/v1/trained-models/{model_id}")
@@ -538,6 +541,11 @@ def delete_model(model_id: str, p: Principal = Depends(principal), st: AppState 
         if conn.execute(select(func.count()).where(code_runs.c.model_id == model_id, code_runs.c.deleted_at.is_(None),
                                                    code_runs.c.status.in_(ACTIVE))).scalar():
             raise ApiError("conflict", "model is in use", details={"reason": "有运行正在使用这个模型"})
+        name = conn.execute(select(model_services.c.name).where(
+            model_services.c.model_id == model_id, model_services.c.deleted_at.is_(None))).scalar()
+        if name:
+            raise ApiError("conflict", "model is served",
+                           details={"reason": f"在线接口 {name} 正在用这个模型，请先删除接口或换成别的版本"})
     _store(st, "DELETE", "/models", params={"name": m["name"], "version": m["version"]})
     with st.engine.begin() as conn:
         conn.execute(update(trained_models).where(trained_models.c.model_id == model_id).values(deleted_at=utcnow()))
