@@ -1,0 +1,100 @@
+# 代码包的镜像构建（SPEC §17.7 C-36）：rootless BuildKit，跑在 17 号机。
+# 不使用宿主机的 docker.sock；它需要自建 user namespace（seccomp / AppArmor 放开），bp-dev 的 baseline 不允许，所以单独放一个命名空间。
+# 只在共享目录里开 unix socket，不监听端口：只有挂了同一目录的 run-store 能调用。
+# 17 上需要先有：/data/workspaces/buildkit/{cache,run}（属主 1000:1000，run 为 0750）
+apiVersion: v1
+kind: Namespace
+metadata: {name: bp-build, labels: {biopulse.ai/tenant: platform, pod-security.kubernetes.io/enforce: privileged}}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n17-buildkit}
+spec:
+  capacity: {storage: 100Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: bp-build, name: buildkit}
+  hostPath: {path: /data/workspaces/buildkit, type: Directory}
+  nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llmsever]}]}]}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: buildkit, namespace: bp-build}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: bp-n17-buildkit
+  resources: {requests: {storage: 100Gi}}
+---
+# run-store 只看得到 socket 所在的目录，看不到构建缓存
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n17-buildkit-run}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: bp-dev, name: buildkit-run}
+  hostPath: {path: /data/workspaces/buildkit/run, type: Directory}
+  nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llmsever]}]}]}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: buildkit-run, namespace: bp-dev}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: bp-n17-buildkit-run
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: buildkitd, namespace: bp-build}
+data:
+  buildkitd.toml: |
+    [worker.oci]
+      gc = true
+      max-parallelism = 4
+      [[worker.oci.gcpolicy]]
+        all = true
+        maxUsedSpace = "60GB"
+        minFreeSpace = "40GB"
+    [registry."192.168.1.17:30500"]
+      http = true
+    [registry."docker.io"]
+      mirrors = ["docker.m.daocloud.io", "docker.1ms.run"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: buildkitd, namespace: bp-build, labels: {app: buildkitd, biopulse.ai/tenant: platform, biopulse.ai/workload: image-build}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: buildkitd}}
+  template:
+    metadata: {labels: {app: buildkitd, biopulse.ai/tenant: platform, biopulse.ai/workload: image-build}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {kubernetes.io/hostname: llmsever}
+      tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000}
+      containers:
+        - name: buildkitd
+          image: 192.168.1.17:30500/platform/buildkit:v0.35.2-rootless
+          args: [--addr, "unix:///buildkit/run/buildkitd.sock", --root, /buildkit/cache, --config, /etc/bk/buildkitd.toml, --oci-worker-no-process-sandbox]
+          securityContext:
+            seccompProfile: {type: Unconfined}
+            appArmorProfile: {type: Unconfined}
+          readinessProbe: {exec: {command: [buildctl, --addr, "unix:///buildkit/run/buildkitd.sock", debug, workers]}, periodSeconds: 15, timeoutSeconds: 10}
+          resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {cpu: "4", memory: 8Gi}}
+          volumeMounts:
+            - {name: data, mountPath: /buildkit}
+            - {name: config, mountPath: /etc/bk}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: buildkit}}
+        - {name: config, configMap: {name: buildkitd}}
+        - {name: tmp, emptyDir: {sizeLimit: 10Gi}}

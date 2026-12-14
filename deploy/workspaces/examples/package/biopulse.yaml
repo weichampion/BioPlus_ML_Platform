@@ -1,6 +1,10 @@
 # 默认设置，上传后还可以在页面上改
 command: python -u train.py --steps 600
 smoke: python -u train.py --steps 20      # 先试跑几步，出错就不再继续
+infer: python -u infer.py                 # 训练出模型后，点“推理”时运行的命令
+model:
+  name: demo-classifier                   # 训练成功后用这个名字存入模型库，版本号自动递增
+  path: output                            # 模型在哪个目录；不写则自动识别
 gpumem_gb: 2
 cpu: 2
 memory_gb: 4

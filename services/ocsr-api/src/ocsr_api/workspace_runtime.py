@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -18,6 +19,7 @@ import httpx
 SA_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 LABEL, RUN_LABEL = "biopulse.ai/workspace", "biopulse.ai/code-run"
 LAB_PORT = 8889
+TRAINED = ("runs", "/data/trained", True, "trained")    # 训练产出的模型（C-37），所有开发环境和运行只读可见
 PY, RUNJOB = "/opt/notebook/py", "/opt/notebook/runjob.py"
 # 不依赖镜像内容的 Python（musl 版解释器 + 自带加载器），见 deploy/workspaces/README.md
 BUNDLED_PYTHON = [f"{PY}/lib/ld-musl-x86_64.so.1", "--library-path", f"{PY}/lib", f"{PY}/usr/local/bin/python3.13",
@@ -106,7 +108,7 @@ class WorkspaceRuntime:
         env = {"HOME": "/home/dev", "USER": "dev", "SHELL": "/bin/bash", "NB_PORT": str(LAB_PORT),
                "NB_TOKEN": ws["access_key"], "NB_EXIT_WHEN_IDLE": str(self.idle_s),
                "NB_EXAMPLES": image["kind"], "OMP_NUM_THREADS": str(ws["cpu"]), "TOKENIZERS_PARALLELISM": "false"}
-        return self._pod(ws, image["image"], {LABEL: wid}, env, [("homes", "/home/dev", False, wid)], {
+        return self._pod(ws, image["image"], {LABEL: wid}, env, [("homes", "/home/dev", False, wid), TRAINED], {
             "name": "lab", "workingDir": "/home/dev", "command": ["python3", "-u", "/opt/notebook/nbserve.py"],
             "ports": [{"name": "lab", "containerPort": LAB_PORT}, {"name": "health", "containerPort": 8000}],
             "readinessProbe": {"httpGet": {"path": "/health", "port": 8000}, "periodSeconds": 5,
@@ -121,6 +123,11 @@ class WorkspaceRuntime:
                "RUN_COMMAND": run["command"], "RUN_SMOKE": run["smoke_command"] or "",
                "RUN_MAX_SECONDS": str(run["max_hours"] * 3600)}
         rid, job = run["run_id"], ("runs", "/job", False, f"{run['run_id']}/job")
+        if run["code"].get("model_dir"):                 # 用训练好的模型（C-37）
+            env["MODEL_DIR"] = run["code"]["model_dir"]
+            env["MODEL_FILE"] = run["code"].get("model_file") or ""
+        if run["code"].get("input"):
+            env["INPUT_FILE"] = f"/job/input/{run['code']['input']}"
         workdir = run["code"].get("workdir")
         if workdir:
             return self._image_template(run, env, job, workdir)
@@ -128,7 +135,7 @@ class WorkspaceRuntime:
             homes = [("homes", "/home/dev", True, run["workspace_id"])]
         else:
             homes, env["HOME"] = [], "/tmp"  # noqa: S108
-        return self._pod(run, run["image"], {RUN_LABEL: rid}, env, [*homes, job],
+        return self._pod(run, run["image"], {RUN_LABEL: rid}, env, [*homes, job, TRAINED],
                          {"name": "run", "workingDir": "/job/work",
                           "command": ["python3", "-u", "/opt/notebook/runjob.py"]})
 
@@ -136,11 +143,14 @@ class WorkspaceRuntime:
         """代码包自带的镜像（C-36）：环境变量以镜像为准；镜像的工作目录先复制到可写的结果目录，再挂回原路径。"""
         for k in ("PATH", "PYTHONUSERBASE"):
             del env[k]
-        env.update(HOME="/tmp", RUN_SEEDED="1")  # noqa: S108
+        env.update(HOME="/tmp", RUN_SEEDED="1", RUN_WORKDIR=workdir)  # noqa: S108
         work = f"{job[3]}/work"
         # 参考平台的基础镜像约定把结果写到 /work
         extra = [("runs", "/work", False, f"{work}/outputs")] if run["code"].get("ptp_workdir") else []
-        mounts = [job, ("runs", workdir, False, work), *extra]
+        if extra and "MODEL_DIR" in env:                 # 同一约定里，推理节点从这里拿上游的模型
+            env["PTP_INPUT_JSON"] = json.dumps({"mode": "infer", "model": env["MODEL_DIR"],
+                                                **({"input": env["INPUT_FILE"]} if "INPUT_FILE" in env else {})})
+        mounts = [job, TRAINED, ("runs", workdir, False, work), *extra]
         tpl = self._pod(run, run["image"], {RUN_LABEL: run["run_id"]}, env, mounts,
                         {"name": "run", "workingDir": workdir, "command": [*BUNDLED_PYTHON, RUNJOB]})
         main = tpl["spec"]["containers"][0]
@@ -174,7 +184,7 @@ class WorkspaceRuntime:
                     + [{"name": "tmp", "mountPath": "/tmp"}, {"name": "shm", "mountPath": "/dev/shm"}],  # noqa: S108
                 }],
                 "volumes": [{"name": n, "persistentVolumeClaim": {"claimName": f"workspace-{n}", "readOnly": ro}}
-                            for n, ro in {n: ro for n, _, ro, _ in mounts}.items()]
+                            for n, ro in {n: all(m[2] for m in mounts if m[0] == n) for n, *_ in mounts}.items()]
                 + [{"name": "tmp", "emptyDir": {"sizeLimit": "10Gi"}},
                    {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "1Gi"}}],
             },
@@ -312,13 +322,13 @@ class WorkspaceRuntime:
             raise WorkspaceError(f"运行存储服务不可用：{type(exc).__name__}") from exc
         return self._store_reply(r)
 
-    async def upload(self, name: str, size: int, chunks) -> dict:
-        """把浏览器上传的代码包边收边转给存储服务，不在这里落盘"""
+    async def upload(self, path: str, name: str, size: int, chunks) -> dict:
+        """把浏览器上传的文件边收边转给存储服务，不在这里落盘"""
         auth = {"Authorization": self.runs.headers["authorization"]}
         async with httpx.AsyncClient(base_url=self.runs.base_url, trust_env=False, headers=auth,
                                      timeout=httpx.Timeout(600, connect=4)) as client:
             try:
-                r = await client.post("/packages", params={"name": name}, content=chunks,
+                r = await client.post(path, params={"name": name}, content=chunks,
                                       headers={"Content-Length": str(size)})
             except httpx.HTTPError as exc:
                 raise WorkspaceError(f"上传没有完成：{type(exc).__name__}") from exc

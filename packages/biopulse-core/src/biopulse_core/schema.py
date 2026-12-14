@@ -478,6 +478,9 @@ code_runs = Table(                                        # 正式运行（C-35 
     Column("tenant", Text, nullable=False),
     Column("workspace_id", Text, ForeignKey("workspaces.workspace_id")),  # 空 = 本地上传的代码包
     Column("package_name", Text),                         # 上传的文件名
+    Column("model_id", Text),                             # 用哪个训练好的模型（推理 / 继续训练）
+    Column("model_name", Text),                           # 成功后存成这个名字的模型；空 = 不存
+    Column("model_path", Text),                           # 模型在结果里的位置；空 = 自动识别
     Column("build", Text),                                # building = 正在构建镜像 | done | 空 = 不需要构建
     Column("from_run", Text),                             # 用哪次运行的快照重新运行；空 = 当时的代码目录
     Column("source_dir", Text, nullable=False),
@@ -499,6 +502,21 @@ code_runs = Table(                                        # 正式运行（C-35 
     _ts("deleted_at"),
 )
 Index("idx_code_runs_created", code_runs.c.created_at)
+
+trained_models = Table(                                   # 正式运行产出的模型（C-37）；文件在 runs/trained/
+    "trained_models", metadata,
+    Column("model_id", Text, primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("tenant", Text, nullable=False),
+    Column("run_id", Text, ForeignKey("code_runs.run_id"), nullable=False),
+    Column("info", JsonType, nullable=False),             # source_path、files、bytes、sha256、main_file
+    Column("metrics", JsonType),
+    Column("created_by", Text, nullable=False),
+    _ts("created_at", default_now=True),
+    _ts("deleted_at"),
+    UniqueConstraint("name", "version", name="uq_trained_models_name_version"),
+)
 
 # ---------------------------------------------------------------------------
 # Transactional outbox（SPEC §9.3 P1：训练与 metrics 同事务写，Controller 轮询）

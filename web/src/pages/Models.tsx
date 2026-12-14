@@ -1,7 +1,7 @@
 // 模型库（SPEC §4.1 /models；C-23）：按能力看模型版本、训练指标、当前灰度；在线试用；发起训练 / 推理。
 // 灰度权重 / 转正 / 回滚复用发布抽屉（FR-WEB-04/06：二次确认 + 审计）。
 import { useState } from "react";
-import { Alert, Button, Card, Col, Empty, List, Progress, Row, Space, Spin, Steps, Table, Tag, Typography, Upload } from "antd";
+import { Alert, Button, Card, Col, Empty, List, Progress, Row, Space, Spin, Steps, Table, Tabs, Tag, Typography, Upload } from "antd";
 import { InboxOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
@@ -10,6 +10,7 @@ import { isServing, type InferResponse, type ModelVersion, type ModelVersions } 
 import { useAuth } from "../auth";
 import { ErrorBanner } from "../components/QuotaBanner";
 import { ResultList } from "../components/Results";
+import { TrainedModels } from "../components/trained";
 import { PageHeader } from "../components/ui";
 import { useModels, useTasks } from "../hooks";
 import { canTrain, taskTypeLabel } from "../roles";
@@ -50,7 +51,21 @@ function TryIt({ task, renderer }: { task: string; renderer: string }) {
   );
 }
 
+/** 平台能力的版本 | 正式运行产出的模型 */
 export default function Models() {
+  const { claims } = useAuth();
+  const [params, setParams] = useSearchParams();
+  if (!canTrain(claims)) return <TaskModels />;
+  const tab = params.get("tab") === "trained" ? "trained" : "tasks";
+  return (
+    <>
+      <Tabs activeKey={tab} onChange={(k) => setParams(k === "trained" ? { tab: k } : {})} items={[{ key: "tasks", label: "平台能力" }, { key: "trained", label: "训练产出的模型" }]} />
+      {tab === "tasks" ? <TaskModels /> : <><PageHeader title="训练产出的模型" subtitle="正式运行成功后保存的模型文件，可以直接用来推理" /><Card><TrainedModels /></Card></>}
+    </>
+  );
+}
+
+function TaskModels() {
   const { claims } = useAuth();
   const ml = canTrain(claims);
   const [params, setParams] = useSearchParams();

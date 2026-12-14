@@ -22,11 +22,12 @@ import httpx
 from biopulse_core.audit import write_audit
 from biopulse_core.db import utcnow
 from biopulse_core.errors import ApiError
-from biopulse_core.schema import code_runs, workspace_images, workspaces
+from biopulse_core.schema import code_runs, trained_models, workspace_images, workspaces
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy.exc import IntegrityError
 
 from ..auth import Principal, require
 from ..deps import get_state, principal
@@ -39,6 +40,7 @@ log = logging.getLogger("ocsr-api")
 ACTIVE = ("queued", "running")
 RUN_GPU_MAX_MB = 12288                                   # 一次运行最多占半张卡，给在线模型留位置
 MAX_PACKAGE = 2 * 2**30
+MODEL_NAME = r"^\w[\w.-]{0,59}$"
 PHASES = {"succeeded": "succeeded", "failed": "failed", "terminated": "canceled"}
 
 
@@ -55,6 +57,15 @@ class RunBody(BaseModel):
     memory_gb: int = Field(default=16, ge=2, le=16)
     gpumem_mb: int = Field(default=6144, ge=0, le=RUN_GPU_MAX_MB, description="0 = 不用 GPU")
     max_hours: int = Field(default=12, ge=1, le=72)
+    model_name: str | None = Field(default=None, pattern=MODEL_NAME, description="成功后把模型存入模型库，版本号递增")
+    model_path: str | None = Field(default=None, max_length=500, description="模型在结果里的文件或目录；不填则自动识别")
+    model_id: str | None = Field(default=None, description="使用这个模型：代码从环境变量 MODEL_DIR / MODEL_FILE 读取")
+    input_id: str | None = Field(default=None, description="/v1/run-inputs 上传的输入文件，代码从 INPUT_FILE 读取")
+
+
+class SaveModelBody(BaseModel):
+    name: str = Field(pattern=MODEL_NAME)
+    path: str | None = Field(default=None, max_length=500)
 
 
 def _store_rt(st: AppState):
@@ -122,7 +133,7 @@ def _advance(st: AppState, run: dict) -> dict:
 
 
 def start_background(st: AppState) -> threading.Event:
-    """没有人看页面时也要把构建完的运行提交出去。"""
+    """没有人看页面时也要推进：构建完的起 Pod，跑完的记下结果、存模型。"""
     stop = threading.Event()
 
     def loop() -> None:
@@ -132,14 +143,13 @@ def start_background(st: AppState) -> threading.Event:
             try:
                 with st.engine.connect() as conn:
                     rows = conn.execute(select(code_runs).where(
-                        code_runs.c.status == "queued", code_runs.c.build == "building",
-                        code_runs.c.deleted_at.is_(None))).mappings().all()
+                        code_runs.c.status.in_(ACTIVE), code_runs.c.deleted_at.is_(None))).mappings().all()
                 for r in rows:
-                    with contextlib.suppress(WorkspaceError):
-                        _advance(st, dict(r))
+                    with contextlib.suppress(WorkspaceError, ApiError):
+                        _sync(st, dict(r))
             except Exception:  # 线程不能退出，否则之后构建的都不会运行
-                log.exception("advance built code runs")
-    threading.Thread(target=loop, name="code-run-builds", daemon=True).start()
+                log.exception("advance code runs")
+    threading.Thread(target=loop, name="code-runs", daemon=True).start()
     return stop
 
 
@@ -175,12 +185,64 @@ def _sync(st: AppState, run: dict) -> tuple[dict, dict | None]:
         new["started_at"] = _at(s["started_at"])
     if new:
         with st.engine.begin() as conn:
-            conn.execute(update(code_runs).where(code_runs.c.run_id == run["run_id"],
-                                                 code_runs.c.status.in_(ACTIVE)).values(**new))
+            mine = conn.execute(update(code_runs).where(code_runs.c.run_id == run["run_id"],
+                                                        code_runs.c.status.in_(ACTIVE)).values(**new)).rowcount
+        if mine and new.get("status") == "succeeded" and run["model_name"]:      # 只有改成功状态的那一次负责存
+            _auto_save(st, {**run, **new})
         run = {**_run(st, run["run_id"])}
     if run["status"] in ACTIVE:
         run.update(phase=s.get("phase") or state, phase_detail=why, progress=s.get("progress"))
     return run, d
+
+
+def _save_model(st: AppState, run: dict, name: str, path: str | None, actor: str) -> dict:
+    """先占版本号再存文件；同名的同时保存时，版本号冲突就往后顺延。"""
+    mid, ver = f"mdl-{secrets.token_hex(4)}", 0
+    for _ in range(5):
+        try:
+            with st.engine.begin() as conn:
+                ver = (conn.execute(select(func.max(trained_models.c.version)).where(
+                    trained_models.c.name == name)).scalar() or 0) + 1
+                conn.execute(insert(trained_models).values(
+                    model_id=mid, name=name, version=ver, tenant=run["tenant"], run_id=run["run_id"], info={},
+                    metrics=run["metrics"], created_by=actor))
+            break
+        except IntegrityError:
+            continue
+    else:
+        raise ApiError("conflict", "could not allocate a version")
+    try:
+        info = _store(st, "POST", "/models", json={"run": run["run_id"], "name": name, "version": ver,
+                                                     "path": path})
+    except ApiError:
+        with st.engine.begin() as conn:
+            conn.execute(delete(trained_models).where(trained_models.c.model_id == mid))
+        raise
+    with st.engine.begin() as conn:
+        conn.execute(update(trained_models).where(trained_models.c.model_id == mid).values(info=info))
+        write_audit(conn, actor=actor, tenant=run["tenant"], action="trained_model.create", resource=mid,
+                    detail={"name": name, "version": ver, "run": run["run_id"], "sha256": info["sha256"]})
+    return {"model_id": mid, "name": name, "version": ver}
+
+
+def _auto_save(st: AppState, run: dict) -> None:
+    try:
+        _save_model(st, run, run["model_name"], run["model_path"], run["created_by"])
+    except Exception as exc:  # noqa: BLE001 - 训练本身是成功的，不能因此改成失败
+        log.exception("save model of %s", run["run_id"])
+        why = (getattr(exc, "details", None) or {}).get("reason") or "暂时存不了，请稍后手动保存"
+        with st.engine.begin() as conn:
+            conn.execute(update(code_runs).where(code_runs.c.run_id == run["run_id"])
+                         .values(reason=f"没有自动存入模型库：{why}"))
+
+
+def _model(st: AppState, mid: str) -> dict:
+    with st.engine.connect() as conn:
+        row = conn.execute(select(trained_models).where(
+            trained_models.c.model_id == mid, trained_models.c.deleted_at.is_(None))).mappings().first()
+    if row is None or not row["info"]:
+        raise ApiError("not_found", "model not found", details={"reason": "模型不存在或已删除"})
+    return dict(row)
 
 
 def _submit(st: AppState, p: Principal, body: RunBody) -> str:
@@ -191,23 +253,35 @@ def _submit(st: AppState, p: Principal, body: RunBody) -> str:
     run = {"run_id": rid, "tenant": p.tenant, "created_by": p.sub, "status": "queued", "name": body.name,
            "from_run": body.from_run, "command": body.command.strip(),
            "smoke_command": (body.smoke_command or "").strip() or None,
-           **body.model_dump(include={"cpu", "memory_gb", "gpumem_mb", "max_hours"})}
+           **body.model_dump(include={"cpu", "memory_gb", "gpumem_mb", "max_hours", "model_id", "model_name"}),
+           "model_path": (body.model_path or "").strip().strip("/") or None}
+    model = _model(st, body.model_id) if body.model_id else None
+    with_input = {"input": body.input_id} if body.input_id else {}
     if not body.from_run and bool(body.package_id) == bool(body.workspace_id):
         raise ApiError("validation_failed", "exactly one of workspace_id, package_id, from_run is required")
     if body.from_run:
         old = _run(st, body.from_run)
         run.update({k: old[k] for k in ("workspace_id", "package_name", "source_dir", "image")})
-        run["code"] = {**old["code"], **_store(st, "POST", "/runs", json={"run": rid, "from": body.from_run})}
+        run["code"] = {**old["code"], **_store(st, "POST", "/runs",
+                                              json={"run": rid, "from": body.from_run, **with_input})}
+        for k in ("model_dir", "model_file"):
+            run["code"].pop(k, None)
     elif body.package_id:
         image = _package_image(st, body.image_id)
-        code = _store(st, "POST", "/runs", json={"run": rid, "package": body.package_id, "base": image})
+        code = _store(st, "POST", "/runs", json={"run": rid, "package": body.package_id, "base": image,
+                                                    **with_input})
         run.update(workspace_id=None, source_dir="", image=image,
                    package_name=code.get("package_name") or "代码包", code=code)
     else:
         ws = _get(st, body.workspace_id, p)
         run.update(workspace_id=ws["workspace_id"], source_dir=body.dir.strip("/"),
                    image=_image(st, ws["image_id"])["image"])
-        run["code"] = _store(st, "POST", "/runs", json={"run": rid, "ws": ws["workspace_id"], "dir": body.dir})
+        run["code"] = _store(st, "POST", "/runs", json={"run": rid, "ws": ws["workspace_id"], "dir": body.dir,
+                                                           **with_input})
+    if model:
+        d = f"/data/trained/{model['name']}/v{model['version']}"
+        run["code"].update(model_dir=d, model_file=f"{d}/{model['info']['main_file']}" if model["info"].get("main_file")
+                           else None)
     built = bool(run["code"].get("build"))
     if built:
         # 沿用快照且镜像已经构建过：存储服务里直接就是“完成”，同样走 _advance
@@ -263,14 +337,26 @@ async def upload_package(request: Request, filename: str = Query(min_length=1, m
 
     24 小时内用返回的 package_id 提交 POST /v1/code-runs，过期自动清理。
     """
+    return await _upload(request, "/packages", filename, p, st)
+
+
+@router.post("/v1/run-inputs", status_code=201, openapi_extra={"requestBody": {"required": True, "content": {
+    "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
+async def upload_input(request: Request, filename: str = Query(min_length=1, max_length=200),
+                       p: Principal = Depends(principal), st: AppState = Depends(get_state)):
+    """上传一个输入文件（例如要推理的数据，≤ 2 GB），提交运行时用 input_id 带上；24 小时内有效。"""
+    return await _upload(request, "/inputs", filename, p, st)
+
+
+async def _upload(request: Request, path: str, filename: str, p: Principal, st: AppState) -> dict:
     require(p, *USERS)
     rt = _store_rt(st)
     size = int(request.headers.get("content-length") or 0)
     if not 0 < size <= MAX_PACKAGE:
         raise ApiError("payload_too_large" if size else "validation_failed", "package must be 1 byte to 2 GB",
-                       details={"reason": "代码包超过 2 GB 上限" if size else "文件是空的"})
+                       details={"reason": "文件超过 2 GB 上限" if size else "文件是空的"})
     try:
-        return await rt.upload(filename, size, request.stream())
+        return await rt.upload(path, filename, size, request.stream())
     except StoreRejected as exc:
         raise ApiError("validation_failed", str(exc), details={"reason": str(exc)}) from exc
     except WorkspaceError as exc:
@@ -304,9 +390,16 @@ def get_run(run_id: str, p: Principal = Depends(principal), st: AppState = Depen
     with st.engine.connect() as conn:
         run["workspace_name"] = conn.execute(select(workspaces.c.name).where(
             workspaces.c.workspace_id == run["workspace_id"])).scalar()
+        saved = conn.execute(select(trained_models.c.model_id, trained_models.c.name, trained_models.c.version).where(
+            trained_models.c.run_id == run_id, trained_models.c.deleted_at.is_(None)).order_by(
+            trained_models.c.created_at)).mappings().all()
+        used = conn.execute(select(trained_models.c.name, trained_models.c.version).where(
+            trained_models.c.model_id == run["model_id"])).mappings().first()
     d = d or {}
     return {**run, "points": d.get("metrics", []), "files": d.get("files", []), "files_total": d.get("files_total", 0),
-            "failed_at": (d.get("status") or {}).get("failed_at"), "store_ok": bool(d)}
+            "failed_at": (d.get("status") or {}).get("failed_at"), "store_ok": bool(d),
+            "found_model": d.get("model_path"),
+            "saved_models": [dict(x) for x in saved], "used_model": dict(used) if used else None}
 
 
 @router.get("/v1/code-runs/{run_id}/log")
@@ -346,6 +439,12 @@ def delete_run(run_id: str, p: Principal = Depends(principal), st: AppState = De
         raise ApiError("forbidden", "only the submitter or an admin can delete a run")
     if run["status"] in ACTIVE:
         raise ApiError("conflict", "run is still active", details={"reason": "请先停止，再删除"})
+    with st.engine.connect() as conn:
+        n = conn.execute(select(func.count()).where(trained_models.c.run_id == run_id,
+                                                    trained_models.c.deleted_at.is_(None))).scalar()
+    if n:
+        raise ApiError("conflict", "models depend on this run",
+                       details={"reason": "模型库里有这次运行产出的模型，推理要用到它的代码；请先删除模型"})
     with st.engine.connect() as conn:                    # 重新运行的会共用同一个镜像
         shared = conn.execute(select(func.count()).where(
             code_runs.c.image == run["image"], code_runs.c.run_id != run_id, code_runs.c.deleted_at.is_(None))).scalar()
@@ -378,10 +477,14 @@ def download(run_id: str, path: str, exp: int, sig: str, st: AppState = Depends(
     if exp < time.time() or not hmac.compare_digest(sig.encode(), _sign(st, run_id, path, exp).encode()):
         raise ApiError("forbidden", "download link expired")
     _run(st, run_id)
+    name = path.rsplit("/", 1)[-1] or f"{run_id}-code.tar"
+    return _stream(st, f"/runs/{run_id}/file", {"path": path} if path else {"code": "1"}, name)
+
+
+def _stream(st: AppState, url: str, params: dict, name: str) -> StreamingResponse:
     client = _store_rt(st).runs
     try:
-        r = client.send(client.build_request("GET", f"/runs/{run_id}/file",
-                                             params={"path": path} if path else {"code": "1"}), stream=True)
+        r = client.send(client.build_request("GET", url, params=params), stream=True)
     except httpx.HTTPError as exc:
         raise ApiError("dependency_unavailable", "run store unreachable") from exc
     if r.status_code != 200:
@@ -393,6 +496,71 @@ def download(run_id: str, path: str, exp: int, sig: str, st: AppState = Depends(
             yield from r.iter_bytes(2**20)
         finally:
             r.close()
-    name = quote(path.rsplit("/", 1)[-1] or f"{run_id}-code.tar")
+    size = {"Content-Length": r.headers["content-length"]} if "content-length" in r.headers else {}
     return StreamingResponse(body(), media_type="application/octet-stream", headers={
-        "Content-Length": r.headers["content-length"], "Content-Disposition": f"attachment; filename*=UTF-8''{name}"})
+        **size, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+
+# ----------------------------------------------------------------------------- 训练产出的模型（C-37）
+@router.post("/v1/code-runs/{run_id}/model", status_code=201)
+def save_model(run_id: str, body: SaveModelBody, p: Principal = Depends(principal),
+               st: AppState = Depends(get_state)):
+    """把这次运行的模型存入模型库；path 不填则自动识别。同名的版本号递增。"""
+    require(p, *USERS)
+    run, _ = _sync(st, _run(st, run_id))
+    if run["status"] in ACTIVE:
+        raise ApiError("conflict", "run is still active", details={"reason": "运行结束后才能保存模型"})
+    return _save_model(st, run, body.name, (body.path or "").strip().strip("/") or None, p.sub)
+
+
+@router.get("/v1/trained-models")
+def list_models(p: Principal = Depends(principal), st: AppState = Depends(get_state)):
+    """正式运行产出的模型，以及推理时默认用的命令和资源。"""
+    require(p, *USERS)
+    q = select(trained_models, code_runs.c.name.label("run_name"), code_runs.c.code, code_runs.c.cpu,
+               code_runs.c.memory_gb, code_runs.c.gpumem_mb).join(
+        code_runs, code_runs.c.run_id == trained_models.c.run_id).where(trained_models.c.deleted_at.is_(None))
+    with st.engine.connect() as conn:
+        rows = [dict(r) for r in conn.execute(
+            q.order_by(trained_models.c.created_at.desc(), trained_models.c.version.desc()).limit(500)).mappings()]
+    return {"items": [{**r, "path": f"/data/trained/{r['name']}/v{r['version']}",
+                       "infer_command": r.pop("code").get("infer")} for r in rows if r["info"]]}
+
+
+@router.delete("/v1/trained-models/{model_id}")
+def delete_model(model_id: str, p: Principal = Depends(principal), st: AppState = Depends(get_state)):
+    """只有保存的人和管理员可以；训练那次运行的结果文件不受影响。"""
+    require(p, *USERS)
+    m = _model(st, model_id)
+    if m["created_by"] != p.sub and "admin" not in p.roles:
+        raise ApiError("forbidden", "only the creator or an admin can delete a model")
+    with st.engine.connect() as conn:
+        if conn.execute(select(func.count()).where(code_runs.c.model_id == model_id, code_runs.c.deleted_at.is_(None),
+                                                   code_runs.c.status.in_(ACTIVE))).scalar():
+            raise ApiError("conflict", "model is in use", details={"reason": "有运行正在使用这个模型"})
+    _store(st, "DELETE", "/models", params={"name": m["name"], "version": m["version"]})
+    with st.engine.begin() as conn:
+        conn.execute(update(trained_models).where(trained_models.c.model_id == model_id).values(deleted_at=utcnow()))
+    _audit(st, p, "trained_model.delete", model_id)
+    return {"model_id": model_id}
+
+
+@router.post("/v1/trained-models/{model_id}/download")
+def model_link(model_id: str, p: Principal = Depends(principal), st: AppState = Depends(get_state)):
+    """5 分钟内有效的下载地址；只有一个文件时是文件本身，多个文件是 tar。"""
+    require(p, *USERS)
+    _model(st, model_id)
+    exp = int(time.time()) + 300
+    _audit(st, p, "trained_model.download", model_id)
+    return {"url": f"/v1/trained-models/{model_id}/download?" + urlencode(
+        {"exp": exp, "sig": _sign(st, model_id, "", exp)})}
+
+
+@router.get("/v1/trained-models/{model_id}/download", include_in_schema=False)
+def download_model(model_id: str, exp: int, sig: str, st: AppState = Depends(get_state)):
+    if exp < time.time() or not hmac.compare_digest(sig.encode(), _sign(st, model_id, "", exp).encode()):
+        raise ApiError("forbidden", "download link expired")
+    m = _model(st, model_id)
+    one = m["info"]["main_file"] if m["info"]["files"] == 1 else None
+    ext = f"{m['name']}-v{m['version']}" + (("." + one.rsplit(".", 1)[-1]) if one else ".tar")
+    return _stream(st, "/models", {"name": m["name"], "version": m["version"]}, ext)

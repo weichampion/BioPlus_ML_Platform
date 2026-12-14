@@ -130,12 +130,15 @@ spec:
       enableServiceLinks: false
       nodeSelector: {kubernetes.io/hostname: llmsever}
       tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
-      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, supplementalGroups: [1000], seccompProfile: {type: RuntimeDefault}}   # 1000 = BuildKit 的 socket
       containers:
         - name: run-store
           image: 192.168.1.17:30500/notebook/python:1.0
           command: [python3, /opt/notebook/runstore.py]
-          env: [{name: RUNSTORE_TOKEN, valueFrom: {secretKeyRef: {name: run-store, key: TOKEN}}}]
+          env:
+            - {name: RUNSTORE_TOKEN, valueFrom: {secretKeyRef: {name: run-store, key: TOKEN}}}
+            - {name: BUILDKIT_HOST, value: "unix:///buildkit/buildkitd.sock"}   # 见 buildkit.yaml；删掉就不支持自带 Dockerfile 的代码包
+            - {name: HOME, value: /tmp}
           ports: [{containerPort: 8010}]
           readinessProbe: {httpGet: {path: /health, port: 8010}, periodSeconds: 5}
           livenessProbe: {tcpSocket: {port: 8010}, periodSeconds: 20, failureThreshold: 5}
@@ -145,7 +148,11 @@ spec:
             - {name: homes, mountPath: /homes, readOnly: true}
             - {name: runs, mountPath: /runs}
             - {name: service, mountPath: /opt/notebook, readOnly: true}
+            - {name: buildkit, mountPath: /buildkit}
+            - {name: tmp, mountPath: /tmp}
       volumes:
+        - {name: buildkit, persistentVolumeClaim: {claimName: buildkit-run}}
+        - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
         - {name: homes, persistentVolumeClaim: {claimName: workspace-homes, readOnly: true}}
         - {name: runs, persistentVolumeClaim: {claimName: workspace-runs}}
         - {name: service, persistentVolumeClaim: {claimName: workspace-service, readOnly: true}}

@@ -8,6 +8,7 @@ resources:
   - web-nginx.yaml
   - airflow.yaml
   - workspaces.yaml
+  - buildkit.yaml
 images:
   - {name: harbor.local/biopulse/platform, newName: biopulse/platform, newTag: __TAG__}
   - {name: harbor.local/biopulse/web, newName: biopulse/web, newTag: __TAG__}

@@ -202,14 +202,19 @@ export interface Workspace { workspace_id: string; name: string; image_name: str
 
 // 正式运行（C-35）
 export type CodeRunStatus = "queued" | "running" | "succeeded" | "failed" | "canceled";
-export interface CodeRun { run_id: string; name: string; workspace_id: string | null; workspace_name: string | null; package_name: string | null; build: string | null; from_run: string | null; source_dir: string; image: string;
+export interface CodeRun { run_id: string; name: string; workspace_id: string | null; workspace_name: string | null; package_name: string | null; build: string | null; model_id: string | null; model_name: string | null; model_path: string | null; from_run: string | null; source_dir: string; image: string;
   command: string; smoke_command: string | null; cpu: number; memory_gb: number; gpumem_mb: number; max_hours: number; status: CodeRunStatus; reason: string | null;
-  code: { sha256: string; files: number; bytes: number; skipped: string[]; skipped_links: string[]; build?: { mode: string; dockerfile: string | null } }; metrics: Record<string, number> | null;
+  code: { sha256: string; files: number; bytes: number; skipped: string[]; skipped_links: string[]; build?: { mode: string; dockerfile: string | null }; infer?: string; input?: string }; metrics: Record<string, number> | null;
   created_by: string; created_at: string; started_at: string | null; finished_at: string | null;
   phase?: string; phase_detail?: string; progress?: { done: number; total: number } | null }
-export interface CodeRunDetail extends CodeRun { points: Record<string, number>[]; files: { path: string; size: number; mtime: number }[]; files_total: number; failed_at: string | null; store_ok: boolean }
+export interface CodeRunDetail extends CodeRun { points: Record<string, number>[]; files: { path: string; size: number; mtime: number }[]; files_total: number; failed_at: string | null; store_ok: boolean;
+  found_model: string | null; saved_models: { model_id: string; name: string; version: number }[]; used_model: { name: string; version: number } | null }
 export interface RunPreview { files: number; bytes: number; max_bytes: number; skipped: string[]; skipped_links: string[]; entries: string[]; requirements: boolean;
-  config: { command?: string; smoke?: string; gpumem_gb?: number; cpu?: number; memory_gb?: number; max_hours?: number } }
+  config: { command?: string; smoke?: string; gpumem_gb?: number; cpu?: number; memory_gb?: number; max_hours?: number; infer?: string; model?: { name?: string; path?: string } } }
+/** 正式运行产出的模型（C-37） */
+export interface TrainedModel { model_id: string; name: string; version: number; run_id: string; run_name: string; path: string; infer_command: string | null;
+  info: { source_path: string; files: number; bytes: number; sha256: string; main_file: string | null }; metrics: Record<string, number> | null;
+  cpu: number; memory_gb: number; gpumem_mb: number; created_by: string; created_at: string }
 /** 本地上传的代码包（C-36）；deploy.reason 不为空 = 不能在 Pod 里运行 */
 export interface CodePackage extends RunPreview { package_id: string; name: string;
   deploy: { mode: "direct" | "dockerfile" | "compose"; dockerfile: string | null; kind: WorkspaceKind; reason: string | null } }

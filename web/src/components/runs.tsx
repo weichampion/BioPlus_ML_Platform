@@ -5,7 +5,7 @@ import { InboxOutlined, UploadOutlined } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { api, uploadBinary } from "../api/client";
-import type { CodePackage, CodeRun, RunPreview, WorkspaceImage } from "../api/views";
+import type { CodePackage, CodeRun, RunPreview, TrainedModel, WorkspaceImage } from "../api/views";
 import { fmtDuration } from "./TrainingProgress";
 import { JobStatusTag } from "./ui";
 import { workspaceError } from "./workspaces";
@@ -27,7 +27,7 @@ export function topMetrics(m: Record<string, number> | null, n = 3): [string, nu
   return Object.entries(m ?? {}).filter(([k]) => isResult(k)).sort((a, b) => rank(a[0]) - rank(b[0])).slice(0, n);
 }
 
-type Values = { name: string; dir: string; command: string; smoke_command?: string; gpu_gb: number; cpu: number; memory_gb: number; max_hours: number };
+type Values = { model_name?: string; model_path?: string; model_id?: string; name: string; dir: string; command: string; smoke_command?: string; gpu_gb: number; cpu: number; memory_gb: number; max_hours: number };
 /** 代码来自哪里：开发环境的目录，或上传的文件 */
 export const runSource = (r: CodeRun) => (r.package_name ? `本地上传 / ${r.package_name}` : `${r.workspace_name} / ${r.source_dir || "家目录"}`);
 const defaultName = (base: string) => `${base} ${new Date().toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
@@ -39,14 +39,26 @@ const guess = (p: RunPreview, file: string | null) => {
   return entry.endsWith(".ipynb") ? `ipython --colors=NoColor ${q}` : entry.endsWith(".sh") ? `bash ${q}` : entry.endsWith(".jar") ? `java -jar ${q}` : entry.endsWith(".java") ? `java ${q}` : `python -u ${q}`;
 };
 
-/** 命令和资源：两种提交方式共用 */
+export const useTrainedModels = (enabled = true) => useQuery({ queryKey: ["trained-models"], enabled, queryFn: async () => (await api.GET("/v1/trained-models")).data as { items: TrainedModel[] } });
+export const modelLabel = (m: { name: string; version: number }) => `${m.name} v${m.version}`;
+const cleanName = (s: string) => s.replace(/[^\p{L}\p{N}_.-]+/gu, "-").replace(/^[^\p{L}\p{N}_]+/u, "").slice(0, 60);
+export const MODEL_NAME_RULE = { pattern: /^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,59}$/u, message: "只能用文字、数字、点、横线和下划线" };
+
+/** 命令、模型和资源：两种提交方式共用 */
 function RunFields({ commandOptional }: { commandOptional?: boolean }) {
+  const models = useTrainedModels();
   const mono = { fontFamily: "monospace" };
   return (
     <>
       <Form.Item name="command" label={commandOptional ? "运行命令（可选）" : "运行命令"} extra={commandOptional && "留空就用 Dockerfile 里的启动命令"}
         rules={commandOptional ? [] : [{ required: true, whitespace: true, message: "请填写运行命令" }]}><Input.TextArea autoSize={{ minRows: 1, maxRows: 5 }} style={mono} /></Form.Item>
       <Form.Item name="smoke_command" label="试跑命令（可选）" extra="先用少量数据跑几步；失败就立即停止，不浪费算力"><Input.TextArea autoSize={{ minRows: 1, maxRows: 5 }} style={mono} /></Form.Item>
+      <Space size={16} wrap align="start">
+        <Form.Item name="model_name" label="成功后存入模型库" rules={[MODEL_NAME_RULE]} extra="模型名称，留空就不存"><Input style={{ width: 200 }} /></Form.Item>
+        <Form.Item name="model_path" label="模型位置（可选）" extra="不填会自动识别"><Input style={{ width: 160 }} placeholder="如 output" /></Form.Item>
+        <Form.Item name="model_id" label="使用已有模型（可选）" extra="代码里用 MODEL_DIR 读取"><Select allowClear showSearch optionFilterProp="label" style={{ width: 190 }} loading={models.isPending}
+          options={(models.data?.items ?? []).map((m) => ({ value: m.model_id, label: modelLabel(m) }))} notFoundContent="模型库里还没有训练出的模型" /></Form.Item>
+      </Space>
       <Space size={16} wrap>
         <Form.Item name="gpu_gb" label="显存（GB）" rules={[{ validator: (_, v) => (v === 0 || (v >= 1 && v <= 12) ? Promise.resolve() : Promise.reject(new Error("填 0 或 1–12"))) }]}><InputNumber min={0} max={12} step={0.5} /></Form.Item>
         <Form.Item name="cpu" label="CPU（核）" rules={[{ required: true }]}><InputNumber min={1} max={8} precision={0} /></Form.Item>
@@ -58,8 +70,8 @@ function RunFields({ commandOptional }: { commandOptional?: boolean }) {
   );
 }
 const runBody = (v: Values) => ({ name: v.name, command: v.command ?? "", smoke_command: v.smoke_command || null, cpu: v.cpu, memory_gb: v.memory_gb,
-  gpumem_mb: Math.round((v.gpu_gb ?? 0) * 1024), max_hours: v.max_hours });
-const fromConfig = (p: RunPreview, command: string, gpuGb: number) => { const c = p.config; return { command: c.command ?? command, smoke_command: c.smoke ?? "",
+  gpumem_mb: Math.round((v.gpu_gb ?? 0) * 1024), max_hours: v.max_hours, model_name: v.model_name || null, model_path: v.model_path || null, model_id: v.model_id || null });
+const fromConfig = (p: RunPreview, command: string, gpuGb: number, model: string) => { const c = p.config; return { model_name: c.model?.name ?? cleanName(model), model_path: c.model?.path ?? "", command: c.command ?? command, smoke_command: c.smoke ?? "",
   gpu_gb: c.gpumem_gb ?? gpuGb, cpu: c.cpu ?? 4, memory_gb: c.memory_gb ?? 16, max_hours: c.max_hours ?? 12 }; };
 
 /** source = 开发环境当前文件所在目录；rerun = 用那次运行的快照 */
@@ -77,13 +89,13 @@ export function SubmitRun({ ws, file, rerun, gpuMb, button, before }: {
   const p = pre.data;
   useEffect(() => {
     if (!p || rerun) return;
-    form.setFieldsValue(fromConfig(p, guess(p, file ?? null), (gpuMb ?? 0) / 1024));
-  }, [p, rerun, file, gpuMb, form]);
+    form.setFieldsValue(fromConfig(p, guess(p, file ?? null), (gpuMb ?? 0) / 1024, dir.split("/").pop() || "model"));
+  }, [p, rerun, file, gpuMb, dir, form]);
   async function show() {
     if (before && !(await before())) return;
     const d = rerun ? rerun.source_dir : file?.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
     setDir(d); setOpen(true);
-    form.setFieldsValue(rerun ? { name: rerun.name, dir: d, command: rerun.command, smoke_command: rerun.smoke_command ?? "", gpu_gb: rerun.gpumem_mb / 1024,
+    form.setFieldsValue(rerun ? { name: rerun.name, dir: d, model_name: rerun.model_name ?? "", model_path: rerun.model_path ?? "", model_id: rerun.model_id ?? undefined, command: rerun.command, smoke_command: rerun.smoke_command ?? "", gpu_gb: rerun.gpumem_mb / 1024,
       cpu: rerun.cpu, memory_gb: rerun.memory_gb, max_hours: rerun.max_hours }
       : { name: defaultName(d.split("/").pop() || "训练"), dir: d });
   }
@@ -150,7 +162,7 @@ export function UploadRun() {
       setPkg(p);
       const own = p.deploy.mode === "dockerfile";
       form.setFieldsValue({ name: defaultName(file.name.replace(/\.(zip|tar|tgz|tar\.gz)$/i, "").slice(0, 40)), image_id: usable.find((i) => i.kind === p.deploy.kind)?.image_id,
-        ...fromConfig(p, own ? "" : guess(p, null), p.deploy.kind === "java" ? 0 : 6) });
+        ...fromConfig(p, own ? "" : guess(p, null), p.deploy.kind === "java" ? 0 : 6, file.name.replace(/\.(zip|tar|tgz|tar\.gz)$/i, "")) });
     } catch (e) { if (!ctl.signal.aborted) setError(workspaceError(e)); } finally { if (!ctl.signal.aborted) setSent(null); }
   }
   async function submit() {
@@ -163,7 +175,7 @@ export function UploadRun() {
     } catch (e) { message.error(workspaceError(e), 8); } finally { setBusy(false); }
   }
   const how = !pkg ? "" : pkg.deploy.mode === "direct" ? `直接用平台镜像运行${pkg.requirements ? "，会先安装 requirements.txt" : ""}`
-    : pkg.deploy.mode === "dockerfile" ? `先按包里的 ${pkg.deploy.dockerfile} 构建镜像，再运行` : "先按包里的构建配置在平台镜像上装好依赖，再运行";
+    : pkg.deploy.mode === "dockerfile" ? `先按包里的 ${pkg.deploy.dockerfile} 构建镜像，再运行` : "先按包里的构建配置装好依赖、做成镜像，再运行";
   return (
     <>
       <Button type="primary" icon={<UploadOutlined />} onClick={() => setOpen(true)}>上传代码包</Button>
@@ -196,6 +208,81 @@ export function UploadRun() {
           {pkg?.deploy.mode !== "dockerfile" && <Form.Item name="image_id" label="平台镜像" rules={[{ required: !!pkg, message: "请选择镜像" }]}>
             <Select options={usable.map((i) => ({ value: i.image_id, label: i.name }))} loading={images.isPending} /></Form.Item>}
           <RunFields commandOptional={pkg?.deploy.mode === "dockerfile"} />
+        </Form>
+      </Modal>
+    </>
+  );
+}
+
+/** 用模型库里的模型推理：沿用训练那次的代码和镜像，换成推理命令 */
+export function InferRun({ model, button }: { model: TrainedModel; button: ReactNode }) {
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const [form] = Form.useForm<Values>();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [percent, setPercent] = useState(0);
+  const abort = useRef<AbortController | null>(null);
+  function show() {
+    setFile(null); setPercent(0); setOpen(true);
+    form.setFieldsValue({ name: defaultName(`推理 ${modelLabel(model)}`.slice(0, 44)), command: model.infer_command ?? "", gpu_gb: model.gpumem_mb / 1024, cpu: model.cpu, memory_gb: model.memory_gb });
+  }
+  async function submit() {
+    const v = await form.validateFields();
+    setBusy(true); const ctl = new AbortController(); abort.current = ctl;
+    try {
+      const input = file && (await uploadBinary(`/v1/run-inputs?filename=${encodeURIComponent(file.name)}`, file, setPercent, ctl.signal)) as { package_id: string } | null;
+      if (ctl.signal.aborted) return;
+      const r = await api.POST("/v1/code-runs", { body: { name: v.name, command: v.command, cpu: v.cpu, memory_gb: v.memory_gb, gpumem_mb: Math.round((v.gpu_gb ?? 0) * 1024), max_hours: 12,
+        dir: "", from_run: model.run_id, model_id: model.model_id, input_id: input?.package_id ?? null } });
+      setOpen(false); void qc.invalidateQueries({ queryKey: ["code-runs"] });
+      nav(`/runs/${(r.data as { run_id: string }).run_id}`);
+    } catch (e) { if (!ctl.signal.aborted) message.error(workspaceError(e), 8); } finally { setBusy(false); }
+  }
+  return (
+    <>
+      <span onClick={show}>{button}</span>
+      <Modal title={`用 ${modelLabel(model)} 推理`} open={open} width={600} okText="开始推理" cancelText="取消" confirmLoading={busy} onCancel={() => { abort.current?.abort(); setOpen(false); }} onOk={() => void submit()}>
+        <Typography.Paragraph type="secondary">使用训练时保存的代码和依赖，在新的 Pod 里加载这个模型。</Typography.Paragraph>
+        <Form form={form} layout="vertical" requiredMark={false}>
+          <Form.Item name="name" label="名称" rules={[{ required: true, message: "请填写名称" }]}><Input maxLength={60} /></Form.Item>
+          <Form.Item label="输入文件（可选）" extra="代码里用环境变量 INPUT_FILE 读取，不超过 2 GB；有多个文件请打成一个压缩包">
+            <Space wrap><Upload showUploadList={false} beforeUpload={(f) => { if (f.size > 2 * 2 ** 30) message.error("文件超过 2 GB 上限"); else setFile(f); return false; }}><Button icon={<UploadOutlined />} disabled={busy}>选择文件</Button></Upload>
+              {file && <Typography.Text>{file.name}（{fmtBytes(file.size)}）</Typography.Text>}{file && !busy && <Button type="link" size="small" onClick={() => setFile(null)}>移除</Button>}</Space>
+            {busy && file && percent < 100 && <Progress percent={percent} size="small" />}
+          </Form.Item>
+          <Form.Item name="command" label="推理命令" rules={[{ required: true, whitespace: true, message: "请填写推理命令" }]} extra={model.infer_command ? "模型目录在环境变量 MODEL_DIR" : "例如 python infer.py；模型目录在环境变量 MODEL_DIR。在 biopulse.yaml 里写 infer，以后会自动填好"}>
+            <Input.TextArea autoSize={{ minRows: 1, maxRows: 5 }} style={{ fontFamily: "monospace" }} /></Form.Item>
+          <Space size={16} wrap>
+            <Form.Item name="gpu_gb" label="显存（GB）" rules={[{ validator: (_, v) => (v === 0 || (v >= 1 && v <= 12) ? Promise.resolve() : Promise.reject(new Error("填 0 或 1–12"))) }]}><InputNumber min={0} max={12} step={0.5} /></Form.Item>
+            <Form.Item name="cpu" label="CPU（核）" rules={[{ required: true }]}><InputNumber min={1} max={8} precision={0} /></Form.Item>
+            <Form.Item name="memory_gb" label="内存（GB）" rules={[{ required: true }]}><InputNumber min={2} max={16} precision={0} /></Form.Item>
+          </Space>
+        </Form>
+      </Modal>
+    </>
+  );
+}
+
+/** 运行结束后手动存入模型库 */
+export function SaveModel({ run, found, onSaved }: { run: CodeRun; found: string | null; onSaved: () => void }) {
+  const [form] = Form.useForm<{ name: string; path: string }>();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  async function submit() {
+    const v = await form.validateFields();
+    setBusy(true);
+    try { await api.POST("/v1/code-runs/{run_id}/model", { params: { path: { run_id: run.run_id } }, body: { name: v.name, path: v.path } }); message.success("已存入模型库"); setOpen(false); onSaved(); }
+    catch (e) { message.error(workspaceError(e), 8); } finally { setBusy(false); }
+  }
+  return (
+    <>
+      <Button size="small" onClick={() => { form.setFieldsValue({ name: run.model_name ?? cleanName(run.package_name?.replace(/\.(zip|tar|tgz|tar\.gz)$/i, "") ?? run.source_dir.split("/").pop() ?? "model"), path: run.model_path ?? found ?? "" }); setOpen(true); }}>存入模型库</Button>
+      <Modal title="存入模型库" open={open} okText="保存" cancelText="取消" confirmLoading={busy} onCancel={() => setOpen(false)} onOk={() => void submit()}>
+        <Form form={form} layout="vertical" requiredMark={false}>
+          <Form.Item name="name" label="模型名称" extra="同名的会存成新版本" rules={[{ required: true, message: "请填写名称" }, MODEL_NAME_RULE]}><Input /></Form.Item>
+          <Form.Item name="path" label="模型在结果里的位置" extra="文件或目录；目录会连同配置、词表一起保存" rules={[{ required: true, whitespace: true, message: "请填写位置" }]}><Input /></Form.Item>
         </Form>
       </Modal>
     </>

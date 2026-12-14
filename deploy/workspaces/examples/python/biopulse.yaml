@@ -5,3 +5,7 @@ gpumem_gb: 6
 cpu: 4
 memory_gb: 16
 max_hours: 6
+infer: python -u predict.py                # 用训练好的模型生成摘要；页面上传文章（.txt），结果在 output/summary.txt
+model:
+  name: bart-summary                       # 训练成功后存入模型库
+  path: runs/final/best

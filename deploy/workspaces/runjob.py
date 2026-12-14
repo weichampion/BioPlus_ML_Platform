@@ -8,7 +8,7 @@
 """
 import ast, json, math, os, re, shlex, shutil, signal, stat, subprocess, sys, time
 
-JOB = os.environ.get("JOB_DIR", "/job"); WORK = f"{JOB}/work"
+JOB = os.environ.get("JOB_DIR", "/job"); WORK = f"{JOB}/work"; CWD = os.environ.get("RUN_WORKDIR") or WORK
 CMD, SMOKE, LIMIT = os.environ.get("RUN_COMMAND", ""), os.environ.get("RUN_SMOKE", "").strip(), float(os.environ.get("RUN_MAX_SECONDS", "43200"))
 MAX_LOG, MAX_POINTS = 20 * 2**20, 5000
 log = open(f"{JOB}/log.txt", "ab", buffering=0)
@@ -172,5 +172,5 @@ if SMOKE:                                                      # 在副本里试
     finally: shutil.rmtree(f"{JOB}/smoke", ignore_errors=True)
     say("试跑通过")
 save(main_started_at=time.time())
-step("running", "正式运行", CMD, WORK, main=True, deadline=time.time() + LIMIT)
+step("running", "正式运行", CMD, CWD, main=True, deadline=time.time() + LIMIT)
 end("succeeded")

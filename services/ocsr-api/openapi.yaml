@@ -3239,6 +3239,65 @@ paths:
             schema:
               type: string
               format: binary
+  /v1/run-inputs:
+    post:
+      tags:
+      - code-runs
+      summary: Upload Input
+      description: 上传一个输入文件（例如要推理的数据，≤ 2 GB），提交运行时用 input_id 带上；24 小时内有效。
+      operationId: upload_input_v1_run_inputs_post
+      parameters:
+      - name: filename
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 200
+          title: Filename
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
   /v1/code-runs:
     post:
       tags:
@@ -3573,6 +3632,206 @@ paths:
           type: string
           default: ''
           title: Path
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/code-runs/{run_id}/model:
+    post:
+      tags:
+      - code-runs
+      summary: Save Model
+      description: 把这次运行的模型存入模型库；path 不填则自动识别。同名的版本号递增。
+      operationId: save_model_v1_code_runs__run_id__model_post
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveModelBody'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/trained-models:
+    get:
+      tags:
+      - code-runs
+      summary: List Models
+      description: 正式运行产出的模型，以及推理时默认用的命令和资源。
+      operationId: list_models_v1_trained_models_get
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/trained-models/{model_id}:
+    delete:
+      tags:
+      - code-runs
+      summary: Delete Model
+      description: 只有保存的人和管理员可以；训练那次运行的结果文件不受影响。
+      operationId: delete_model_v1_trained_models__model_id__delete
+      parameters:
+      - name: model_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Model Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/trained-models/{model_id}/download:
+    post:
+      tags:
+      - code-runs
+      summary: Model Link
+      description: 5 分钟内有效的下载地址；只有一个文件时是文件本身，多个文件是 tar。
+      operationId: model_link_v1_trained_models__model_id__download_post
+      parameters:
+      - name: model_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Model Id
       - name: authorization
         in: header
         required: false
@@ -4017,10 +4276,52 @@ components:
           minimum: 1.0
           title: Max Hours
           default: 12
+        model_name:
+          anyOf:
+          - type: string
+            pattern: ^\w[\w.-]{0,59}$
+          - type: 'null'
+          title: Model Name
+          description: 成功后把模型存入模型库，版本号自动递增
+        model_path:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Model Path
+          description: 模型在结果里的文件或目录；不填则自动识别
+        model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Id
+          description: 使用这个模型：代码从环境变量 MODEL_DIR / MODEL_FILE 读取
+        input_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Input Id
+          description: /v1/run-inputs 上传的输入文件，代码从 INPUT_FILE 读取
       type: object
       required:
       - name
       title: RunBody
+    SaveModelBody:
+      properties:
+        name:
+          type: string
+          pattern: ^\w[\w.-]{0,59}$
+          title: Name
+        path:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Path
+      type: object
+      required:
+      - name
+      title: SaveModelBody
     StartBody:
       properties:
         gpumem_mb:

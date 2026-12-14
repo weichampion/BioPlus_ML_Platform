@@ -948,6 +948,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/run-inputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Input
+         * @description 上传一个输入文件（例如要推理的数据，≤ 2 GB），提交运行时用 input_id 带上；24 小时内有效。
+         */
+        post: operations["upload_input_v1_run_inputs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/code-runs": {
         parameters: {
             query?: never;
@@ -1041,6 +1061,86 @@ export interface paths {
          * @description 模型文件可能有几 GB，由浏览器直接下载：返回 5 分钟内有效的地址。path 为空 = 代码快照。
          */
         post: operations["download_link_v1_code_runs__run_id__download_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/code-runs/{run_id}/model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save Model
+         * @description 把这次运行的模型存入模型库；path 不填则自动识别。同名的版本号递增。
+         */
+        post: operations["save_model_v1_code_runs__run_id__model_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/trained-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Models
+         * @description 正式运行产出的模型，以及推理时默认用的命令和资源。
+         */
+        get: operations["list_models_v1_trained_models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/trained-models/{model_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Model
+         * @description 只有保存的人和管理员可以；训练那次运行的结果文件不受影响。
+         */
+        delete: operations["delete_model_v1_trained_models__model_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/trained-models/{model_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Model Link
+         * @description 5 分钟内有效的下载地址；只有一个文件时是文件本身，多个文件是 tar。
+         */
+        post: operations["model_link_v1_trained_models__model_id__download_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1314,6 +1414,33 @@ export interface components {
              * @default 12
              */
             max_hours: number;
+            /**
+             * Model Name
+             * @description 成功后把模型存入模型库，版本号自动递增
+             */
+            model_name?: string | null;
+            /**
+             * Model Path
+             * @description 模型在结果里的文件或目录；不填则自动识别
+             */
+            model_path?: string | null;
+            /**
+             * Model Id
+             * @description 使用这个模型：代码从环境变量 MODEL_DIR / MODEL_FILE 读取
+             */
+            model_id?: string | null;
+            /**
+             * Input Id
+             * @description /v1/run-inputs 上传的输入文件，代码从 INPUT_FILE 读取
+             */
+            input_id?: string | null;
+        };
+        /** SaveModelBody */
+        SaveModelBody: {
+            /** Name */
+            name: string;
+            /** Path */
+            path?: string | null;
         };
         /** StartBody */
         StartBody: {
@@ -3674,6 +3801,45 @@ export interface operations {
             };
         };
     };
+    upload_input_v1_run_inputs_post: {
+        parameters: {
+            query: {
+                filename: string;
+            };
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_runs_v1_code_runs_get: {
         parameters: {
             query?: {
@@ -3901,6 +4067,148 @@ export interface operations {
             };
             path: {
                 run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_model_v1_code_runs__run_id__model_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveModelBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_models_v1_trained_models_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_model_v1_trained_models__model_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path: {
+                model_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    model_link_v1_trained_models__model_id__download_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path: {
+                model_id: string;
             };
             cookie?: never;
         };

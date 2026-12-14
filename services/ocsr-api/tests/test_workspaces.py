@@ -83,7 +83,7 @@ def test_gpu_workspace_goes_through_arbiter_with_locked_down_pod(env):
     assert not any("hostPath" in v for v in spec["volumes"]) and "hostNetwork" not in spec
     assert ct["resources"]["limits"] == {"cpu": "4", "memory": "16Gi"}
     assert {m["mountPath"]: m["readOnly"] for m in ct["volumeMounts"] if "readOnly" in m} == {
-        "/home/dev": False, "/data/models": True, "/opt/notebook": True}
+        "/home/dev": False, "/data/models": True, "/opt/notebook": True, "/data/trained": True}
     assert next(m for m in ct["volumeMounts"] if m["name"] == "homes")["subPath"] == wid     # 各用各的目录
 
     row = api.client.get("/v1/workspaces", headers=admin).json()["items"][0]

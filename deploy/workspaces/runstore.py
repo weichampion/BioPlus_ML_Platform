@@ -1,5 +1,6 @@
 """正式运行的存储服务（SPEC §17.7 C-35 / C-36）：在 17 号机上保存代码快照、日志、指标和结果文件，只供平台后端调用。
 
+训练出的模型另存到 RUNS/trained/<名称>/v<版本>/（C-37），和运行的结果文件是硬链接，不多占空间；Pod 里只读挂载在 /data/trained。
 目录：RUNS/<run-id>/{code.tar, manifest.json, job/}；只有 job/ 会挂进训练 Pod，快照本身用户代码碰不到。
 本地上传的代码包先解到 RUNS/<up-id>/src，提交后同样冻结成快照；带 Dockerfile 的交给 BuildKit 构建成镜像（BUILDKIT_HOST，可不配）。
 开发环境的家目录只读挂载。训练 Pod 写出来的内容不可信：不跟随符号链接，只读取 job/ 以内的文件。
@@ -17,6 +18,9 @@ PKG_SKIP = {"__pycache__", "node_modules", "__MACOSX"}        # 打包时特意�
 MAX_FILES, PKG_KEEP_S, BUILD_S = 20000, 24 * 3600, 3600
 BUILDCTL, REGISTRY = os.environ.get("BUILDCTL", "/opt/notebook/buildctl"), os.environ.get("REGISTRY", "192.168.1.17:30500")
 PIP_INDEX = os.environ.get("PIP_INDEX_URL", "https://pypi.tuna.tsinghua.edu.cn/simple")
+MODEL_NAME = re.compile(r"\w[\w.-]{0,59}")
+WEIGHTS = re.compile(r"\.(pt|pth|ckpt|safetensors|onnx|bin|pkl|pickle|joblib|h5|keras|pdparams|gguf|npz|cbm|ubj|model)$", re.I)
+NOT_MODEL = re.compile(r"(^|/)(optimizer|scheduler|scaler|training_args|rng_state)[^/]*$", re.I)   # 断点里的辅助文件
 lock, builds, build_slot = threading.Lock(), {}, threading.Semaphore(1)   # builds：run → 正在执行的 buildctl（排队时为 None）
 
 
@@ -93,7 +97,15 @@ def config(src):
         if "gpu" in r: out["gpumem_gb"] = min(12, max(1, number(r.get("gpumem", "8Gi"), 2**30))) if number(r["gpu"]) else 0
         if p.get("build"): out["build"] = p["build"]
     c = read_yaml(src, "biopulse.yaml")
-    return {**out, **{k: c[k] for k in ("command", "smoke", "gpumem_gb", "cpu", "memory_gb", "max_hours", "build") if c.get(k) is not None}}
+    return {**out, **{k: c[k] for k in ("command", "smoke", "gpumem_gb", "cpu", "memory_gb", "max_hours", "build") if c.get(k) is not None}, **usage(c)}
+
+
+def usage(c):
+    """model：训练完存哪个模型（路径，或 {name, path}）；infer：之后用模型推理的命令"""
+    m = c.get("model"); m = {"path": m} if isinstance(m, str) else m or {}
+    if not isinstance(m, dict): raise Bad("biopulse.yaml 写得不对：model 应为路径，或 name / path")
+    out = {k: str(m[k]) for k in ("name", "path") if m.get(k)}
+    return {**({"model": out} if out else {}), **({"infer": str(c["infer"])} if c.get("infer") else {})}
 
 
 def preview(ws, rel):
@@ -187,8 +199,8 @@ def compose(b, base):
     return "\n".join(out) + "\n"
 
 
-def receive(name, f):
-    """接收并解开上传的压缩包；24 小时内没有提交就清掉"""
+def receive(name, f, raw=False):
+    """接收并解开上传的压缩包；raw = 推理的输入文件，原样保存。24 小时内没有提交就清掉"""
     for x in os.listdir(RUNS):
         if x.startswith("up-") and time.time() - os.lstat(f"{RUNS}/{x}").st_mtime > PKG_KEEP_S: shutil.rmtree(f"{RUNS}/{x}", ignore_errors=True)
     if shutil.disk_usage(RUNS).free < MIN_FREE: raise Bad("服务器磁盘剩余不足 20 GB，请先删除不用的运行", 409)
@@ -197,6 +209,10 @@ def receive(name, f):
         with open(f"{d}/archive", "wb") as w:
             while f.left and (b := f.read(2**20)): w.write(b)
         if f.left: raise Bad("上传中断，请重试")
+        if raw:
+            base = clean_name(name).split("/")[-1] or "input"
+            os.mkdir(f"{d}/input"); os.rename(f"{d}/archive", f"{d}/input/{base}"); shutil.rmtree(f"{d}/x")
+            return {"package_id": up, "name": base, "bytes": os.path.getsize(f"{d}/input/{base}")}
         try:
             if zipfile.is_zipfile(f"{d}/archive"): unzip(f"{d}/archive", f"{d}/x")
             elif tarfile.is_tarfile(f"{d}/archive"): untar(f"{d}/archive", f"{d}/x")
@@ -255,6 +271,7 @@ def start_build(run):
 def set_build(run, **kw):
     d = f"{RUNS}/{run}"
     if not os.path.isdir(d): return
+    if kw.get("ptp_workdir"): os.makedirs(f"{d}/job/work/outputs", exist_ok=True)   # 会挂成 /work；等 kubelet 建就成 root 的了
     with open(f"{d}/build.json.tmp", "w") as f: json.dump(kw, f, ensure_ascii=False)
     os.replace(f"{d}/build.json.tmp", f"{d}/build.json")
 
@@ -323,7 +340,7 @@ def image_config(repo, digest):
         m = json.loads(registry("GET", f"{repo}/manifests/{one['digest']}", kinds))
     c = json.loads(registry("GET", f"{repo}/blobs/{m['config']['digest']}")).get("config") or {}
     wd = os.path.normpath(c.get("WorkingDir") or "/")
-    if re.fullmatch(r"//?|/(usr|opt|var|home|data|root|srv|mnt|run)|/usr/(local|bin|lib|sbin|share)|/(proc|sys|dev|etc|bin|sbin|lib|lib64|boot|tmp|job|opt/notebook|data/models)(/.*)?", wd):
+    if re.fullmatch(r"//?|/(usr|opt|var|home|data|root|srv|mnt|run)|/usr/(local|bin|lib|sbin|share)|/(proc|sys|dev|etc|bin|sbin|lib|lib64|boot|tmp|job|opt/notebook|data/models|data/trained)(/.*)?", wd):
         raise Bad(f"Dockerfile 里请用 WORKDIR 指定一个单独的代码目录，例如 /app（现在是 {wd}）")
     env = dict(x.split("=", 1) for x in c.get("Env") or [] if "=" in x)
     return {"workdir": wd, "cmd": [*(c.get("Entrypoint") or []), *(c.get("Cmd") or [])], "ptp_workdir": env.get("PTP_WORKDIR") == "/work" and wd != "/work"}
@@ -390,6 +407,7 @@ def create(body):
             m = {"files": len(files), "bytes": total, "skipped": dirs[:50], "skipped_links": links[:50]}
             if up:
                 with open(f"{RUNS}/{up}/name") as f: m["package_name"] = f.read()
+            if (c := config(src)).get("infer"): m["infer"] = c["infer"]
             if home: copy_site(home, f"{d}/job/site")
             if up and (how := plan(src))["reason"]: raise Bad(how["reason"])
             if up and how["mode"] != "direct":
@@ -413,6 +431,13 @@ def create(body):
             for n in names:
                 s = os.lstat(f"{b}/{n}"); base[os.path.relpath(f"{b}/{n}", f"{d}/job/work")] = [s.st_size, s.st_mtime_ns]
         m["base"] = base
+        inp = f"{RUNS}/{ident(body['input'], 'up')}/input" if body.get("input") else f"{RUNS}/{body['from']}/job/input" if body.get("from") else ""
+        if body.get("input") and not os.path.isdir(inp): raise Bad("上传的输入文件已过期，请重新上传", 404)
+        m.pop("input", None)
+        if inp and os.path.isdir(inp) and not os.path.islink(inp):   # 只放一个文件；重新运行时沿用
+            os.mkdir(f"{d}/job/input")
+            for n in os.listdir(inp)[:1]:
+                if os.path.isfile(f"{inp}/{n}") and not os.path.islink(f"{inp}/{n}"): shutil.copyfile(f"{inp}/{n}", f"{d}/job/input/{n}"); m["input"] = n
         with open(f"{d}/manifest.json", "w") as f: json.dump(m, f)
         shutil.rmtree(f"{d}/ctx", ignore_errors=True)
         if built and not os.path.exists(f"{d}/build.json"): set_build(run, state="building"); start_build(run)
@@ -455,7 +480,58 @@ def detail(run):
             rel = os.path.relpath(f"{b}/{n}", work)
             if not os.path.islink(f"{b}/{n}") and base.get(rel) != [s.st_size, s.st_mtime_ns]:
                 out.append({"path": rel, "size": s.st_size, "mtime": s.st_mtime})
-    return {"status": load(run, "status.json", {}), "metrics": points[-5000:], "files": out[:500], "files_total": len(out), "build": build_info(run)}
+    return {"status": load(run, "status.json", {}), "metrics": points[-5000:], "files": out[:500], "files_total": len(out), "build": build_info(run), "model_path": find_model(out)}
+
+
+# ------------------------------------------------------------------ 训练产出的模型（C-37）
+def part(path):
+    """模型目录里不要带上训练断点"""
+    return not any(x.startswith("checkpoint-") for x in path.split("/"))
+
+
+def find_model(files):
+    """结果里最像最终模型的那个：最佳 > 最终 > 最新；有单独目录就连同配置、词表一起要整个目录"""
+    w = [f for f in files if WEIGHTS.search(f["path"]) and not NOT_MODEL.search(f["path"]) and f["size"]]
+    if not w: return None
+    top = max(w, key=lambda f: (part(f["path"]), "best" in f["path"].lower(), "final" in f["path"].lower(), f["mtime"]))["path"]
+    return os.path.dirname(top) or top
+
+
+def model_dir(name, version):
+    if not MODEL_NAME.fullmatch(name or "") or not re.fullmatch(r"\d{1,6}", str(version)): raise Bad("模型名称只能用文字、数字、点、横线和下划线")
+    return f"{RUNS}/trained/{name}/v{version}"
+
+
+def save_model(body):
+    run = ident(body.get("run"), "run"); dst = model_dir(body.get("name"), body.get("version")); work = f"{RUNS}/{run}/job/work"
+    rel = clean_name(body["path"]) if body.get("path") else detail(run)["model_path"]
+    if not rel: raise Bad("结果文件里没有找到模型（.pt、.safetensors、.onnx、.pkl 等），可以手动指定路径" if not body.get("path") else "请指定模型文件或它所在的目录")
+    src = f"{work}/{rel}"
+    if not inside(src, work) or not os.path.exists(src): raise Bad(f"结果里没有 {rel}")
+    src = os.path.realpath(src); files = []
+    if os.path.isfile(src): files = [(src, os.path.basename(src))]
+    else:
+        for b, dirs, names in os.walk(src):
+            dirs[:] = sorted(x for x in dirs if part(x) and x != "__pycache__")
+            files += [(f"{b}/{n}", os.path.relpath(f"{b}/{n}", src)) for n in sorted(names) if os.path.isfile(f"{b}/{n}") and not os.path.islink(f"{b}/{n}")]
+    if not files: raise Bad(f"{rel} 里没有文件")
+    if len(files) > 2000: raise Bad(f"{rel} 里有 {len(files)} 个文件，请指定模型所在的目录")
+    if os.path.exists(dst): raise Bad("这个版本已经存在", 409)
+    tmp = f"{dst}.tmp"; shutil.rmtree(tmp, ignore_errors=True); h, total = hashlib.sha256(), 0
+    try:
+        for p, r in files:
+            os.makedirs(os.path.dirname(f"{tmp}/{r}"), exist_ok=True); os.link(p, f"{tmp}/{r}"); total += os.path.getsize(p)
+            with open(p, "rb") as f: h.update(r.encode() + b"\0" + hashlib.file_digest(f, "sha256").digest())
+        os.rename(tmp, dst)
+    except BaseException: shutil.rmtree(tmp, ignore_errors=True); raise
+    weights = [r for _, r in files if WEIGHTS.search(r)]
+    return {"source_path": rel, "files": len(files), "bytes": total, "sha256": h.hexdigest(), "main_file": weights[0] if len(weights) == 1 else None}
+
+
+def delete_model(name, version):
+    d = model_dir(name, version); shutil.rmtree(d, ignore_errors=True)
+    try: os.rmdir(os.path.dirname(d))
+    except OSError: pass
 
 
 class Body:
@@ -476,7 +552,7 @@ class H(BaseHTTPRequestHandler):
         u = urlsplit(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/health": return self.reply({"status": "ok"})
         n = int(self.headers.get("Content-Length") or 0)
-        big = u.path == "/packages"; raw = b"" if big else self.rfile.read(min(n, 65536))
+        big = u.path in ("/packages", "/inputs"); raw = b"" if big else self.rfile.read(min(n, 65536))
         if big: self.close_connection = True                   # 出错时不再读剩下的内容
         if not hmac.compare_digest((self.headers.get("Authorization") or "").encode(), f"Bearer {TOKEN}".encode()): return self.reply({"message": "unauthorized"}, 401)
         try:
@@ -484,11 +560,15 @@ class H(BaseHTTPRequestHandler):
             if big and self.command == "POST":
                 if n > MAX_CODE: raise Bad("代码包超过 2 GB 上限；大数据请放到 /data/models 之类的共享目录")
                 f = Body(self.rfile, n)
-                try: return self.reply(receive(q.get("name", "")[:200], f), 201)
+                try: return self.reply(receive(q.get("name", "")[:200], f, raw=u.path == "/inputs"), 201)
                 finally:
                     while f.left and f.read(2**20): pass       # 读完再断开，对方才收得到错误原因
             if u.path == "/runs" and self.command == "POST":
                 with lock: return self.reply(create(json.loads(raw)), 201)
+            if u.path == "/models":
+                if self.command == "POST": return self.reply(save_model(json.loads(raw)), 201)
+                if self.command == "DELETE": delete_model(q.get("name"), q.get("version")); return self.reply({})
+                return self.send_model(model_dir(q.get("name"), q.get("version")))
             _, root, run, *rest = [*u.path.split("/"), "", ""]
             if root != "runs": raise Bad("not found", 404)
             ident(run, "run")
@@ -514,8 +594,19 @@ class H(BaseHTTPRequestHandler):
         end = b.rfind(b"\n") + 1                               # 只给完整的行，避免切断多字节字符
         return self.reply({"text": b[:end].decode(errors="replace"), "offset": off + end})
 
+    def send_model(self, d):
+        """一个文件就直接给，多个打成 tar 边打边传"""
+        if not os.path.isdir(d): raise Bad("模型文件已删除", 404)
+        files = [f"{b}/{n}" for b, _, names in os.walk(d) for n in names]
+        if len(files) == 1: return self.send_open(open(files[0], "rb"))
+        self.send_response(200); self.send_header("Content-Type", "application/x-tar"); self.send_header("Connection", "close"); self.end_headers()
+        self.close_connection = True
+        with tarfile.open(fileobj=self.wfile, mode="w|") as t: t.add(d, f"{os.path.basename(os.path.dirname(d))}-{os.path.basename(d)}")
+
     def send_file(self, run, q):
-        f = open(f"{RUNS}/{run}/code.tar", "rb") if q.get("code") else safe_open(run, "work/" + q.get("path", ""))
+        self.send_open(open(f"{RUNS}/{run}/code.tar", "rb") if q.get("code") else safe_open(run, "work/" + q.get("path", "")))
+
+    def send_open(self, f):
         with f:
             self.send_response(200); self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size)); self.end_headers()
@@ -528,5 +619,5 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    os.umask(0o022); sys.stdout.reconfigure(line_buffering=True)
+    os.umask(0o022); os.makedirs(f"{RUNS}/trained", exist_ok=True); sys.stdout.reconfigure(line_buffering=True)
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8010"))), H).serve_forever()

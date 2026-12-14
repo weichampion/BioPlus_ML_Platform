@@ -8,7 +8,7 @@ import { api } from "../api/client";
 import type { CodeRunDetail } from "../api/views";
 import { useAuth } from "../auth";
 import { ErrorBanner } from "../components/QuotaBanner";
-import { fmtBytes, fmtNum, isActive, isResult, runSource, runTime, SubmitRun, topMetrics } from "../components/runs";
+import { fmtBytes, fmtNum, isActive, isResult, InferRun, modelLabel, runSource, runTime, SaveModel, SubmitRun, topMetrics, useTrainedModels } from "../components/runs";
 import { LineChart } from "../components/TrainingProgress";
 import { JobStatusTag, PageHeader } from "../components/ui";
 import { specText, workspaceError } from "../components/workspaces";
@@ -51,9 +51,11 @@ export default function RunDetail() {
   const nav = useNavigate();
   const qc = useQueryClient();
   const { claims } = useAuth();
-  const q = useQuery({ queryKey: ["code-run", id], refetchInterval: (s) => (!s.state.data || isActive(s.state.data) ? 3000 : false),
+  const q = useQuery({ queryKey: ["code-run", id], refetchInterval: (s) => { const d = s.state.data;                    // 成功后还要等模型存好
+      return !d || isActive(d) || (d.status === "succeeded" && !!d.model_name && !d.reason && !d.saved_models.length && Date.now() - new Date(d.finished_at ?? 0).getTime() < 180_000) ? 3000 : false; },
     queryFn: async () => (await api.GET("/v1/code-runs/{run_id}", { params: { path: { run_id: id } } })).data as CodeRunDetail });
   const r = q.data;
+  const models = useTrainedModels(!!r?.saved_models.length);
   if (!r) return q.error ? <ErrorBanner error={q.error} /> : <Spin />;
   const params = { path: { run_id: id } };
   const guard = async (f: () => Promise<void>) => { try { await f(); } catch (e) { message.error(workspaceError(e), 8); } };
@@ -92,6 +94,7 @@ export default function RunDetail() {
           description={r.phase === "queued" ? "有空位后自动开始，可以关掉页面" : r.phase === "building" ? "构建完自动开始运行，可以关掉页面" : undefined} />}
         {active && pg && <Progress style={{ marginTop: 16 }} percent={pg.total ? Math.floor((pg.done / pg.total) * 100) : 0} format={() => `${pg.done} / ${pg.total}`} status="active" />}
         {r.status === "failed" && <Alert style={{ marginTop: 16 }} type="error" showIcon message={r.reason} />}
+        {r.status === "succeeded" && r.reason && <Alert style={{ marginTop: 16 }} type="warning" showIcon message={r.reason} />}
         {r.status === "canceled" && <Alert style={{ marginTop: 16 }} type="warning" showIcon message={r.reason || "已停止"} />}
         {!r.store_ok && !active && <Alert style={{ marginTop: 16 }} type="warning" showIcon message="暂时读不到日志和结果文件" />}
       </Card>
@@ -108,6 +111,12 @@ export default function RunDetail() {
               : <Table size="small" pagination={false} rowKey="k" showHeader={false} dataSource={topMetrics(last, 100).map(([k, v]) => ({ k, v }))}
                 columns={[{ dataIndex: "k" }, { dataIndex: "v", align: "right", render: (v: number) => <b>{fmtNum(v)}</b> }]} />}
           </Card>
+          {!active && (!!r.saved_models.length || !!r.files.length) && <Card title="模型" style={{ marginBottom: 16 }} extra={<SaveModel run={r} found={r.found_model} onSaved={() => { void q.refetch(); void qc.invalidateQueries({ queryKey: ["trained-models"] }); }} />}>
+            {r.saved_models.map((m) => { const full = models.data?.items.find((x) => x.model_id === m.model_id);
+              return <div key={m.model_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}><Link to="/models?tab=trained">{modelLabel(m)}</Link>
+                {full && <InferRun model={full} button={<Button type="primary" size="small">推理</Button>} />}</div>; })}
+            {!r.saved_models.length && <Typography.Text type="secondary">{r.found_model ? <>找到模型 <Typography.Text code>{r.found_model}</Typography.Text>，还没有存入模型库</> : "没有识别到模型文件，可以手动指定"}</Typography.Text>}
+          </Card>}
           <Card title="结果文件" style={{ marginBottom: 16 }}>
             {!r.files.length ? <Typography.Text type="secondary">代码写出的新文件会出现在这里</Typography.Text>
               : <Table size="small" pagination={{ pageSize: 10, hideOnSinglePage: true, size: "small" }} rowKey="path" showHeader={false} dataSource={r.files} columns={[
@@ -119,6 +128,8 @@ export default function RunDetail() {
           <Card title="复现信息" extra={<Button type="link" size="small" onClick={() => void download("")}>下载代码快照</Button>}>
             <Descriptions size="small" column={1} items={[
               { key: "s", label: "代码", children: `${runSource(r)}（${r.code.files} 个文件，${fmtBytes(r.code.bytes)}）` },
+              ...(r.used_model ? [{ key: "m", label: "使用模型", children: <Link to="/models?tab=trained">{modelLabel(r.used_model)}</Link> }] : []),
+              ...(r.code.input ? [{ key: "n", label: "输入文件", children: r.code.input }] : []),
               ...(r.from_run ? [{ key: "f", label: "沿用快照", children: <Link to={`/runs/${r.from_run}`}>{r.from_run}</Link> }] : []),
               { key: "h", label: "代码指纹", children: <Typography.Text code copyable={{ text: r.code.sha256 }}>{r.code.sha256.slice(0, 12)}</Typography.Text> },
               { key: "i", label: "镜像", children: r.image.split("/").slice(-2).join("/") },
