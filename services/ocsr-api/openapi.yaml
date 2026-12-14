@@ -4747,7 +4747,7 @@ components:
           maxLength: 200
           pattern: ^(/[\w./-]*)?$
           title: Health
-          description: 就绪检查路径；空 = 只看端口
+          description: 就绪检查路径；空 = 看端口
           default: ''
         cpu:
           type: integer
@@ -4808,7 +4808,7 @@ components:
           maxLength: 200
           pattern: ^(/[\w./-]*)?$
           title: Health
-          description: 就绪检查路径；空 = 只看端口
+          description: 就绪检查路径；空 = 看端口
           default: ''
         cpu:
           type: integer

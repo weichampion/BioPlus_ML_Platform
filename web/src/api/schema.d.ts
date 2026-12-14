@@ -1584,7 +1584,7 @@ export interface components {
             port: number;
             /**
              * Health
-             * @description 就绪检查路径；空 = 只看端口
+             * @description 就绪检查路径；空 = 看端口
              * @default
              */
             health: string;
@@ -1632,7 +1632,7 @@ export interface components {
             port: number;
             /**
              * Health
-             * @description 就绪检查路径；空 = 只看端口
+             * @description 就绪检查路径；空 = 看端口
              * @default
              */
             health: string;

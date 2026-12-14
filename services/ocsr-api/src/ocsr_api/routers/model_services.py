@@ -56,7 +56,7 @@ NOT_RETURNED = HOP | {"set-cookie", "server", "date"}
 class ServiceFields(BaseModel):
     command: str = Field(min_length=1, max_length=2000, description="启动命令，要监听环境变量 PORT 的端口")
     port: int = Field(default=8000, ge=1024, le=65535)
-    health: str = Field(default="", max_length=200, pattern=r"^(/[\w./-]*)?$", description="就绪检查路径；空 = 只看端口")
+    health: str = Field(default="", max_length=200, pattern=r"^(/[\w./-]*)?$", description="就绪检查路径；空 = 看端口")
     cpu: int = Field(default=2, ge=1, le=8)
     memory_gb: int = Field(default=4, ge=2, le=16)
     gpumem_mb: int = Field(default=2048, ge=0, le=RUN_GPU_MAX_MB, description="0 = 不用 GPU")
