@@ -1,12 +1,15 @@
 """正式运行的 Pod 入口（SPEC §17.7 C-35）：装依赖 → 试跑 → 正式运行，日志 / 指标 / 状态写到 /job。
 
+代码包自带镜像时（C-36）：镜像里可能没有 Python，由 /opt/notebook/py 里自带的解释器执行本文件；
+先以 `runjob.py seed` 把镜像工作目录复制到 /job/work，再由主容器把它挂回原来的路径，程序写出的文件就留得下来。
+
 指标：标准输出里形如 {'loss': 1.2, 'epoch': 0.5} 的字典或 JSON 自动记录（transformers 的 Trainer 默认就这样打印），
 自己的代码 print(json.dumps({"step": 10, "loss": 1.2})) 即可。
 """
-import ast, json, math, os, re, shutil, signal, subprocess, sys, time
+import ast, json, math, os, re, shlex, shutil, signal, stat, subprocess, sys, time
 
 JOB = os.environ.get("JOB_DIR", "/job"); WORK = f"{JOB}/work"
-CMD, SMOKE, LIMIT = os.environ["RUN_COMMAND"], os.environ.get("RUN_SMOKE", "").strip(), float(os.environ.get("RUN_MAX_SECONDS", "43200"))
+CMD, SMOKE, LIMIT = os.environ.get("RUN_COMMAND", ""), os.environ.get("RUN_SMOKE", "").strip(), float(os.environ.get("RUN_MAX_SECONDS", "43200"))
 MAX_LOG, MAX_POINTS = 20 * 2**20, 5000
 log = open(f"{JOB}/log.txt", "ab", buffering=0)
 st = {"phase": "preparing", "started_at": time.time()}
@@ -60,7 +63,11 @@ def run(cmd, cwd, main=False, deadline=None):
     """返回 (退出码, 最后几行)。进度条（\\r 刷新）只留最新一行，不写进日志。"""
     global proc
     tail, buf, timed_out = [], b"", False
-    proc = subprocess.Popen(["bash", "-c", cmd], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    sh = next((x for x in ("bash", "sh") if shutil.which(x)), None)
+    try: argv = [sh, "-c", cmd] if sh else shlex.split(cmd)
+    except ValueError as e: return 2, [f"命令写得不对：{e}"]
+    try: proc = start(argv, cwd)
+    except OSError as e: return 127, [f"命令无法启动：{e}"]
     if stopping: kill(signal.SIGTERM)
     os.set_blocking(proc.stdout.fileno(), False)
     import select
@@ -89,6 +96,10 @@ def run(cmd, cwd, main=False, deadline=None):
     return (124 if timed_out else code), tail
 
 
+def start(argv, cwd):
+    return subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+
+
 def kill(sig):
     try: os.killpg(proc.pid, sig)
     except (ProcessLookupError, PermissionError, AttributeError): pass
@@ -104,7 +115,7 @@ def why(code, tail):
     if code == 124: return f"超过最长运行时间（{LIMIT / 3600:g} 小时），已停止"
     if re.search(r"out of memory|OutOfMemoryError", text, re.I): return "显存不足：请减小批大小，或提交时多申请一些显存"
     if code in (-9, 137): return "内存不足，进程被系统结束：请提交时多申请一些内存"
-    if m := re.search(r"No module named '([^']+)'", text): return f"缺少依赖包 {m[1]}：写进 requirements.txt，或先在开发环境里 pip install"
+    if m := re.search(r"No module named '([^']+)'", text): return f"缺少依赖包 {m[1]}：写进 requirements.txt（自带 Dockerfile 的写进 Dockerfile）"
     last = next((x.strip() for x in reversed(tail) if x.strip()), "")
     return f"退出码 {code}：{last[:300]}" if last else f"退出码 {code}"
 
@@ -123,11 +134,38 @@ def end(phase, reason="", code=0):
     sys.exit(0)                                                # 结果以 status.json 为准；Job 正常完成，资源归还
 
 
+def seed(src):
+    """镜像工作目录 → /job/work；记下初始文件，之后新增或改过的就是结果"""
+    base, bad = {}, []
+    for b, dirs, names in os.walk(src, onerror=lambda e: bad.append(e.filename)):
+        rel = os.path.relpath(b, src); to = WORK if rel == "." else f"{WORK}/{rel}"
+        os.makedirs(to, exist_ok=True)
+        for n in [*names, *(d for d in dirs if os.path.islink(f"{b}/{d}"))]:
+            p, q = f"{b}/{n}", f"{to}/{n}"
+            try:
+                if os.path.islink(p): os.symlink(os.readlink(p), q)
+                elif not stat.S_ISREG(os.lstat(p).st_mode): continue
+                else: shutil.copy2(p, q); os.chmod(q, os.stat(q).st_mode | 0o600)
+            except PermissionError: bad.append(p); continue
+            s = os.lstat(q); base[os.path.relpath(q, WORK)] = [s.st_size, s.st_mtime_ns]
+    if bad: say(f"镜像里有 {len(bad)} 个文件普通用户读不了，已跳过（例如 {bad[0]}）；需要的话请在 Dockerfile 里 chmod a+r")
+    with open(f"{JOB}/base.json", "w") as f: json.dump(base, f)
+
+
 signal.signal(signal.SIGTERM, on_term)
+if sys.argv[1:2] == ["seed"]:
+    save()
+    try: seed(sys.argv[2])
+    except OSError as e: end("failed", f"准备代码目录失败：{e}", 1)
+    sys.exit(0)
+if os.environ.get("RUN_SEEDED"):
+    with open(f"{JOB}/status.json") as f: before = json.load(f)
+    if before.get("phase") == "failed": sys.exit(0)
 save()
-if os.path.exists(f"{WORK}/requirements.txt"):
+if not os.environ.get("RUN_SEEDED") and os.path.exists(f"{WORK}/requirements.txt"):
     step("preparing", "安装依赖", "pip install --no-cache-dir --disable-pip-version-check -q -r requirements.txt", WORK)
-with open(f"{JOB}/packages.txt", "w") as f: subprocess.run(["pip", "freeze"], stdout=f, stderr=subprocess.DEVNULL)
+if shutil.which("pip"):
+    with open(f"{JOB}/packages.txt", "w") as f: subprocess.run(["pip", "freeze"], stdout=f, stderr=subprocess.DEVNULL)
 if SMOKE:                                                      # 在副本里试跑，不把试跑的产物混进正式结果
     shutil.copytree(WORK, f"{JOB}/smoke", symlinks=True)
     try: step("smoke", "试跑", SMOKE, f"{JOB}/smoke", deadline=time.time() + min(LIMIT, 1800))

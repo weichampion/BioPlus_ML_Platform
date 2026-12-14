@@ -8,7 +8,7 @@ import { api } from "../api/client";
 import type { CodeRunDetail } from "../api/views";
 import { useAuth } from "../auth";
 import { ErrorBanner } from "../components/QuotaBanner";
-import { fmtBytes, fmtNum, isActive, isResult, runTime, SubmitRun, topMetrics } from "../components/runs";
+import { fmtBytes, fmtNum, isActive, isResult, runSource, runTime, SubmitRun, topMetrics } from "../components/runs";
 import { LineChart } from "../components/TrainingProgress";
 import { JobStatusTag, PageHeader } from "../components/ui";
 import { specText, workspaceError } from "../components/workspaces";
@@ -68,7 +68,8 @@ export default function RunDetail() {
 
   const active = isActive(r);
   const at = { queued: 1, starting: 1, preparing: 2, smoke: 3, running: 4 } as Record<string, number>;
-  const step = r.status === "succeeded" ? 6 : at[(active ? r.phase : r.failed_at) ?? ""] ?? (r.started_at ? 4 : 1);
+  const built = !!r.code.build;                                    // 自带 Dockerfile / 构建配置：多一步构建镜像，依赖已在镜像里
+  const step = r.status === "succeeded" ? 6 : built && (r.phase === "building" || r.build === "failed" || r.build === "building") ? 1 : built && (active ? r.phase : r.failed_at) === "preparing" ? 2 : built && active && (r.phase === "queued" || r.phase === "starting") ? 2 : at[(active ? r.phase : r.failed_at) ?? ""] ?? (r.started_at ? 4 : 1);
   const xKey = ["step", "epoch"].find((k) => r.points.some((p) => p[k] != null));
   const series = (k: string) => r.points.map((p, i) => ({ x: xKey ? p[xKey] : i + 1, y: p[k] })).filter((p) => p.x != null && p.y != null);
   const keys = [...new Set(r.points.flatMap((p) => Object.keys(p)))].filter((k) => k !== "t" && isResult(k));
@@ -83,12 +84,12 @@ export default function RunDetail() {
           {active ? <Button danger onClick={cancel}>停止</Button> : <>
             <SubmitRun ws={r.workspace_id} rerun={r} button={<Button>重新运行</Button>} />
             {(claims?.sub === r.created_by || claims?.roles?.includes("admin")) && <Button onClick={remove}>删除</Button>}</>}
-          <Link to={`/workspaces/${r.workspace_id}`}><Button>回到开发环境</Button></Link></>} />
+          <Link to={r.workspace_id ? `/workspaces/${r.workspace_id}` : "/workspaces"}><Button>{r.workspace_id ? "回到开发环境" : "返回列表"}</Button></Link></>} />
       <Card style={{ marginBottom: 16 }}>
-        <Steps size="small" current={step} status={r.status === "failed" ? "error" : undefined} items={[{ title: "已冻结代码" }, { title: r.gpumem_mb ? "等待显存" : "创建 Pod" }, { title: "准备依赖" },
+        <Steps size="small" current={step} status={r.status === "failed" ? "error" : undefined} items={[{ title: "已冻结代码" }, ...(built ? [{ title: "构建镜像" }, { title: r.gpumem_mb ? "等待显存" : "创建 Pod" }] : [{ title: r.gpumem_mb ? "等待显存" : "创建 Pod" }, { title: "准备依赖" }]),
           { title: r.smoke_command ? "试跑" : "不试跑" }, { title: "正式运行" }, { title: "完成" }]} />
-        {active && (r.phase === "queued" || r.phase === "starting" || r.phase === "unknown") && <Alert style={{ marginTop: 16 }} type={r.phase === "unknown" ? "warning" : "info"} showIcon message={r.phase_detail || "正在准备"}
-          description={r.phase === "queued" ? "有空位后自动开始，可以关掉页面" : undefined} />}
+        {active && (r.phase === "building" || r.phase === "queued" || r.phase === "starting" || r.phase === "unknown") && <Alert style={{ marginTop: 16 }} type={r.phase === "unknown" ? "warning" : "info"} showIcon message={r.phase_detail || "正在准备"}
+          description={r.phase === "queued" ? "有空位后自动开始，可以关掉页面" : r.phase === "building" ? "构建完自动开始运行，可以关掉页面" : undefined} />}
         {active && pg && <Progress style={{ marginTop: 16 }} percent={pg.total ? Math.floor((pg.done / pg.total) * 100) : 0} format={() => `${pg.done} / ${pg.total}`} status="active" />}
         {r.status === "failed" && <Alert style={{ marginTop: 16 }} type="error" showIcon message={r.reason} />}
         {r.status === "canceled" && <Alert style={{ marginTop: 16 }} type="warning" showIcon message={r.reason || "已停止"} />}
@@ -117,7 +118,7 @@ export default function RunDetail() {
           </Card>
           <Card title="复现信息" extra={<Button type="link" size="small" onClick={() => void download("")}>下载代码快照</Button>}>
             <Descriptions size="small" column={1} items={[
-              { key: "s", label: "代码", children: `${r.workspace_name} / ${r.source_dir || "家目录"}（${r.code.files} 个文件，${fmtBytes(r.code.bytes)}）` },
+              { key: "s", label: "代码", children: `${runSource(r)}（${r.code.files} 个文件，${fmtBytes(r.code.bytes)}）` },
               ...(r.from_run ? [{ key: "f", label: "沿用快照", children: <Link to={`/runs/${r.from_run}`}>{r.from_run}</Link> }] : []),
               { key: "h", label: "代码指纹", children: <Typography.Text code copyable={{ text: r.code.sha256 }}>{r.code.sha256.slice(0, 12)}</Typography.Text> },
               { key: "i", label: "镜像", children: r.image.split("/").slice(-2).join("/") },

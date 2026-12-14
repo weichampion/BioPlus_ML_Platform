@@ -41,7 +41,9 @@ def create_app(settings: Settings | None = None, state: AppState | None = None) 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.bp = state or build_state(settings)
+        background = code_runs.start_background(app.state.bp)
         yield
+        background.set()
         app.state.bp.close()
 
     app = FastAPI(title="BioPulse API", version="1.0.0", lifespan=lifespan,

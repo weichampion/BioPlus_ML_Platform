@@ -471,12 +471,14 @@ workspaces = Table(
     _ts("deleted_at"),
 )
 Index("idx_workspaces_owner", workspaces.c.tenant, workspaces.c.owner)
-code_runs = Table(                                        # 正式运行（C-35）：开发环境里的代码快照在独立 Pod 里跑
+code_runs = Table(                                        # 正式运行（C-35 / C-36）：代码快照在独立 Pod 里跑
     "code_runs", metadata,
     Column("run_id", Text, primary_key=True),
     Column("name", Text, nullable=False),
     Column("tenant", Text, nullable=False),
-    Column("workspace_id", Text, ForeignKey("workspaces.workspace_id"), nullable=False),
+    Column("workspace_id", Text, ForeignKey("workspaces.workspace_id")),  # 空 = 本地上传的代码包
+    Column("package_name", Text),                         # 上传的文件名
+    Column("build", Text),                                # building = 正在构建镜像 | done | 空 = 不需要构建
     Column("from_run", Text),                             # 用哪次运行的快照重新运行；空 = 当时的代码目录
     Column("source_dir", Text, nullable=False),
     Column("image", Text, nullable=False),

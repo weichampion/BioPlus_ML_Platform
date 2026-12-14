@@ -64,6 +64,24 @@ export async function rawFetch(path: string, init: RequestInit = {}): Promise<Re
   return res;
 }
 
+/** 上传大文件，带进度；请求体就是文件本身 */
+export function uploadBinary(path: string, file: Blob, onProgress: (percent: number) => void, signal: AbortSignal): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", path);
+    for (const [k, v] of Object.entries(authHeaders({ "Content-Type": "application/octet-stream" }))) x.setRequestHeader(k, v);
+    x.upload.onprogress = (e) => onProgress(e.lengthComputable ? Math.floor((e.loaded / e.total) * 100) : 0);
+    const fail = () => reject(new ApiError("dependency_unavailable", 0, null, null, { reason: "上传中断，请检查网络后重试" }));
+    x.onerror = fail; x.onabort = fail;
+    x.onload = async () => {
+      const res = new Response(x.responseText, { status: x.status });
+      if (res.ok) resolve(JSON.parse(x.responseText)); else reject(await toError(res));
+    };
+    signal.addEventListener("abort", () => x.abort());
+    x.send(file);
+  });
+}
+
 export async function downloadFile(path: string, filename: string): Promise<void> {
   const res = await rawFetch(path);
   const url = URL.createObjectURL(await res.blob());

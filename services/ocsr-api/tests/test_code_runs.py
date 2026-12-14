@@ -40,7 +40,7 @@ def rig(env, tmp_path, monkeypatch):  # noqa: F811
         "print({'loss': 2.0, 'epoch': 0.5})\nprint(json.dumps({'loss': 1.0, 'epoch': 1.0}))\n"
         "print(json.dumps({'acc': 0.9}))\nprint({'num_beams': 4, 'early': True})\n"
         "print(' 50%|###   | 1/2 [00:01<00:01]\\x1b[A')\nprint('\\x1b[31m红\\x1b[0m')\n")
-    yield api, cl, api.token(roles=["ml-engineer"], sub="lin"), wid, code, tmp_path
+    yield api, cl, api.token(roles=["ml-engineer"], sub="lin"), wid, code, tmp_path, mod
     srv.shutdown()
     srv.server_close()
 
@@ -58,7 +58,7 @@ def execute(tmp_path, rid, tpl):
 
 
 def test_gpu_run_freezes_code_and_keeps_results(rig):
-    api, cl, h, wid, code, tmp = rig
+    api, cl, h, wid, code, tmp, _ = rig
     r = submit(api, h, wid, smoke_command="python3 train.py")
     assert r.status_code == 201, r.text
     rid = r.json()["run_id"]
@@ -96,7 +96,7 @@ def test_gpu_run_freezes_code_and_keeps_results(rig):
 
 
 def test_failures_are_explained(rig):
-    api, cl, h, wid, code, tmp = rig
+    api, cl, h, wid, code, tmp, _ = rig
     (code / "bad.py").write_text("def x(:\n")
     r = submit(api, h, wid)
     assert r.status_code == 422 and "bad.py 第 1 行" in r.json()["details"]["reason"]
@@ -126,7 +126,7 @@ def test_memory_kill_is_explained(rig):
 
 
 def test_cancel_delete_and_permissions(rig):
-    api, cl, h, wid, code, tmp = rig
+    api, cl, h, wid, code, tmp, _ = rig
     rid = submit(api, h, wid).json()["run_id"]
     assert api.client.delete(f"/v1/code-runs/{rid}", headers=h).status_code == 409
     assert api.client.post(f"/v1/code-runs/{rid}/cancel", headers=h).status_code == 202
@@ -142,7 +142,7 @@ def test_cancel_delete_and_permissions(rig):
 
 
 def test_store_never_leaves_its_directories(rig):
-    api, cl, h, wid, code, tmp = rig
+    api, cl, h, wid, code, tmp, _ = rig
     (tmp / "secret.txt").write_text("top")
     (code / "leak").symlink_to(tmp / "secret.txt")
     pre = api.client.get(f"/v1/workspaces/{wid}/run-preview", headers=h, params={"dir": "proj"}).json()

@@ -18,6 +18,10 @@ import httpx
 SA_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 LABEL, RUN_LABEL = "biopulse.ai/workspace", "biopulse.ai/code-run"
 LAB_PORT = 8889
+PY, RUNJOB = "/opt/notebook/py", "/opt/notebook/runjob.py"
+# 不依赖镜像内容的 Python（musl 版解释器 + 自带加载器），见 deploy/workspaces/README.md
+BUNDLED_PYTHON = [f"{PY}/lib/ld-musl-x86_64.so.1", "--library-path", f"{PY}/lib", f"{PY}/usr/local/bin/python3.13",
+                  "-I", "-u"]
 ACTIVE_LEASE = ("QUEUED", "HELD", "PREEMPTING")
 FATAL_WAIT = ("ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError",
               "CreateContainerError", "RunContainerError")
@@ -116,11 +120,34 @@ class WorkspaceRuntime:
                "IPYTHONDIR": "/tmp/ipython", "OMP_NUM_THREADS": str(run["cpu"]), "TOKENIZERS_PARALLELISM": "false",  # noqa: S108
                "RUN_COMMAND": run["command"], "RUN_SMOKE": run["smoke_command"] or "",
                "RUN_MAX_SECONDS": str(run["max_hours"] * 3600)}
-        rid = run["run_id"]
-        return self._pod(run, run["image"], {RUN_LABEL: rid}, env,
-                         [("homes", "/home/dev", True, run["workspace_id"]), ("runs", "/job", False, f"{rid}/job")],
+        rid, job = run["run_id"], ("runs", "/job", False, f"{run['run_id']}/job")
+        workdir = run["code"].get("workdir")
+        if workdir:
+            return self._image_template(run, env, job, workdir)
+        if run["workspace_id"]:
+            homes = [("homes", "/home/dev", True, run["workspace_id"])]
+        else:
+            homes, env["HOME"] = [], "/tmp"  # noqa: S108
+        return self._pod(run, run["image"], {RUN_LABEL: rid}, env, [*homes, job],
                          {"name": "run", "workingDir": "/job/work",
                           "command": ["python3", "-u", "/opt/notebook/runjob.py"]})
+
+    def _image_template(self, run: dict, env: dict, job: tuple, workdir: str) -> dict:
+        """代码包自带的镜像（C-36）：环境变量以镜像为准；镜像的工作目录先复制到可写的结果目录，再挂回原路径。"""
+        for k in ("PATH", "PYTHONUSERBASE"):
+            del env[k]
+        env.update(HOME="/tmp", RUN_SEEDED="1")  # noqa: S108
+        work = f"{job[3]}/work"
+        # 参考平台的基础镜像约定把结果写到 /work
+        extra = [("runs", "/work", False, f"{work}/outputs")] if run["code"].get("ptp_workdir") else []
+        mounts = [job, ("runs", workdir, False, work), *extra]
+        tpl = self._pod(run, run["image"], {RUN_LABEL: run["run_id"]}, env, mounts,
+                        {"name": "run", "workingDir": workdir, "command": [*BUNDLED_PYTHON, RUNJOB]})
+        main = tpl["spec"]["containers"][0]
+        tpl["spec"]["initContainers"] = [{
+            **main, "name": "seed", "workingDir": "/", "command": [*BUNDLED_PYTHON, RUNJOB, "seed", workdir],
+            "volumeMounts": [m for m in main["volumeMounts"] if m["mountPath"] not in (workdir, "/work")]}]
+        return tpl
 
     def _pod(self, spec: dict, image: str, labels: dict, env: dict, data: list, container: dict) -> dict:
         res = {"cpu": str(spec["cpu"]), "memory": f"{spec['memory_gb']}Gi"}
@@ -147,7 +174,7 @@ class WorkspaceRuntime:
                     + [{"name": "tmp", "mountPath": "/tmp"}, {"name": "shm", "mountPath": "/dev/shm"}],  # noqa: S108
                 }],
                 "volumes": [{"name": n, "persistentVolumeClaim": {"claimName": f"workspace-{n}", "readOnly": ro}}
-                            for n, _, ro, _ in mounts]
+                            for n, ro in {n: ro for n, _, ro, _ in mounts}.items()]
                 + [{"name": "tmp", "emptyDir": {"sizeLimit": "10Gi"}},
                    {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "1Gi"}}],
             },
@@ -266,7 +293,8 @@ class WorkspaceRuntime:
                 return "gone", st.get("message") or "Pod 异常退出"
             if cs.get("running"):
                 return "running", ""
-            wait = cs.get("waiting") or {}
+            init = ((st.get("initContainerStatuses") or [{}])[0].get("state") or {}).get("waiting") or {}
+            wait = init if init.get("reason") in FATAL_WAIT else cs.get("waiting") or {}
             if wait.get("reason") in FATAL_WAIT:
                 return "starting", f"{wait['reason']}：{wait.get('message', '')[:200]}"
             return "starting", "正在拉取镜像或启动"
@@ -282,6 +310,22 @@ class WorkspaceRuntime:
             r = self.runs.request(method, path, **kw)
         except httpx.HTTPError as exc:
             raise WorkspaceError(f"运行存储服务不可用：{type(exc).__name__}") from exc
+        return self._store_reply(r)
+
+    async def upload(self, name: str, size: int, chunks) -> dict:
+        """把浏览器上传的代码包边收边转给存储服务，不在这里落盘"""
+        auth = {"Authorization": self.runs.headers["authorization"]}
+        async with httpx.AsyncClient(base_url=self.runs.base_url, trust_env=False, headers=auth,
+                                     timeout=httpx.Timeout(600, connect=4)) as client:
+            try:
+                r = await client.post("/packages", params={"name": name}, content=chunks,
+                                      headers={"Content-Length": str(size)})
+            except httpx.HTTPError as exc:
+                raise WorkspaceError(f"上传没有完成：{type(exc).__name__}") from exc
+        return self._store_reply(r)
+
+    @staticmethod
+    def _store_reply(r: httpx.Response) -> dict:
         if r.status_code >= 400:
             msg = r.json().get("message", "") if "json" in r.headers.get("content-type", "") else ""
             raise (StoreRejected if r.status_code in (404, 409, 422) else WorkspaceError)(msg or "运行存储服务出错")

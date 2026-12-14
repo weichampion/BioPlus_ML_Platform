@@ -1,9 +1,10 @@
-"""正式运行的存储服务（SPEC §17.7 C-35）：在 17 号机上保存代码快照、日志、指标和结果文件，只供平台后端调用。
+"""正式运行的存储服务（SPEC §17.7 C-35 / C-36）：在 17 号机上保存代码快照、日志、指标和结果文件，只供平台后端调用。
 
 目录：RUNS/<run-id>/{code.tar, manifest.json, job/}；只有 job/ 会挂进训练 Pod，快照本身用户代码碰不到。
+本地上传的代码包先解到 RUNS/<up-id>/src，提交后同样冻结成快照；带 Dockerfile 的交给 BuildKit 构建成镜像（BUILDKIT_HOST，可不配）。
 开发环境的家目录只读挂载。训练 Pod 写出来的内容不可信：不跟随符号链接，只读取 job/ 以内的文件。
 """
-import hashlib, hmac, json, os, re, shutil, sys, tarfile, threading
+import hashlib, hmac, json, math, os, re, shlex, shutil, stat, subprocess, sys, tarfile, threading, time, urllib.error, urllib.request, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,8 +12,12 @@ HOMES, RUNS = os.environ.get("HOMES", "/homes"), os.environ.get("RUNS", "/runs")
 TOKEN = os.environ["RUNSTORE_TOKEN"]
 MAX_CODE, MAX_SITE, MIN_FREE = 2 * 2**30, 4 * 2**30, 20 * 2**30
 SKIP = {"__pycache__", "node_modules", "runs", "outputs", "checkpoints", "wandb", "mlruns"}   # 训练产物和缓存，不属于代码
-ID, MODELS = re.compile(r"(ws|run)-[0-9a-f]{8}"), "/data/models"
-lock = threading.Lock()
+ID, MODELS = re.compile(r"(ws|run|up)-[0-9a-f]{8}"), "/data/models"
+PKG_SKIP = {"__pycache__", "node_modules", "__MACOSX"}        # 打包时特意放进去的 outputs / checkpoints 要保留
+MAX_FILES, PKG_KEEP_S, BUILD_S = 20000, 24 * 3600, 3600
+BUILDCTL, REGISTRY = os.environ.get("BUILDCTL", "/opt/notebook/buildctl"), os.environ.get("REGISTRY", "192.168.1.17:30500")
+PIP_INDEX = os.environ.get("PIP_INDEX_URL", "https://pypi.tuna.tsinghua.edu.cn/simple")
+lock, builds, build_slot = threading.Lock(), {}, threading.Semaphore(1)   # builds：run → 正在执行的 buildctl（排队时为 None）
 
 
 class Bad(Exception):
@@ -30,15 +35,15 @@ def inside(path, root):
     return real == root or real.startswith(root + os.sep)
 
 
-def scan(src):
+def scan(src, skip=SKIP):
     """要提交的文件 [(相对路径, 大小)]、跳过的目录、跳过的链接"""
     files, dirs_out, links_out, total = [], [], [], 0
     for base, dirs, names in os.walk(src):
         rel = os.path.relpath(base, src); rel = "" if rel == "." else rel + "/"
         for d in sorted(dirs):
             if os.path.islink(f"{base}/{d}"): names.append(d)
-            elif d in SKIP or d.startswith("."): dirs_out.append(rel + d)
-        dirs[:] = sorted(d for d in dirs if not os.path.islink(f"{base}/{d}") and d not in SKIP and not d.startswith("."))
+            elif d in skip or d.startswith("."): dirs_out.append(rel + d)
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(f"{base}/{d}") and d not in skip and not d.startswith("."))
         for n in sorted(names):
             p = f"{base}/{n}"
             if os.path.islink(p):
@@ -48,7 +53,7 @@ def scan(src):
                 files.append((rel + n, 0)); continue
             if not os.path.isfile(p): continue
             files.append((rel + n, os.path.getsize(p))); total += files[-1][1]
-            if len(files) > 20000: raise Bad("文件超过 2 万个，请只提交代码所在的目录")
+            if len(files) > MAX_FILES: raise Bad("文件超过 2 万个，请只提交代码所在的目录")
     return files, dirs_out, links_out, total
 
 
@@ -59,15 +64,36 @@ def source(ws, rel):
     return home, os.path.realpath(src)
 
 
-def config(src):
-    """代码目录里的 biopulse.yaml：command / smoke / gpumem_gb / cpu / memory_gb / max_hours，都可省略"""
+def read_yaml(src, name):
     import yaml
     try:
-        with open(f"{src}/biopulse.yaml", encoding="utf-8") as f: c = yaml.safe_load(f.read(65536)) or {}
+        with open(f"{src}/{name}", encoding="utf-8") as f: c = yaml.safe_load(f.read(65536)) or {}
         if not isinstance(c, dict): raise ValueError("内容应为 键: 值")
+        return c
     except FileNotFoundError: return {}
-    except Exception as e: raise Bad(f"biopulse.yaml 写得不对：{str(e)[:200]}") from e
-    return {k: c[k] for k in ("command", "smoke", "gpumem_gb", "cpu", "memory_gb", "max_hours") if c.get(k) is not None}
+    except Exception as e: raise Bad(f"{name} 写得不对：{str(e)[:200]}") from e
+
+
+def number(v, div=1):
+    """K8s 写法的数量：'500m'、'4Gi'、8 → 向上取整；div = 结果的单位（字节）"""
+    m = re.fullmatch(r"([\d.]+)(m|[KMGT]i?)?", str(v).strip())
+    if not m: raise Bad(f"ptp.yaml 写得不对：看不懂数量 {v}")
+    x = float(m[1]) * {"m": 1e-3, **{k + i: b ** n for n, k in enumerate("KMGT", 1) for i, b in (("i", 1024), ("", 1000))}}.get(m[2], 1)
+    return math.ceil(x / div)
+
+
+def config(src):
+    """biopulse.yaml：command / smoke / gpumem_gb / cpu / memory_gb / max_hours / build，都可省略；也认识 ptp.yaml 的写法"""
+    p, out = read_yaml(src, "ptp.yaml"), {}
+    if p:
+        ep, r = p.get("entrypoint"), p.get("resources") or {}
+        if ep: out["command"] = ep if isinstance(ep, str) else shlex.join(map(str, ep))
+        if "cpu" in r: out["cpu"] = min(8, max(1, number(r["cpu"])))
+        if "memory" in r: out["memory_gb"] = min(16, max(2, number(r["memory"], 2**30)))
+        if "gpu" in r: out["gpumem_gb"] = min(12, max(1, number(r.get("gpumem", "8Gi"), 2**30))) if number(r["gpu"]) else 0
+        if p.get("build"): out["build"] = p["build"]
+    c = read_yaml(src, "biopulse.yaml")
+    return {**out, **{k: c[k] for k in ("command", "smoke", "gpumem_gb", "cpu", "memory_gb", "max_hours", "build") if c.get(k) is not None}}
 
 
 def preview(ws, rel):
@@ -75,7 +101,255 @@ def preview(ws, rel):
     files, dirs, links, total = scan(src)
     entry = [f for f, _ in files if "/" not in f and f.endswith((".py", ".ipynb", ".sh", ".java", ".jar"))]
     return {"files": len(files), "bytes": total, "max_bytes": MAX_CODE, "skipped": dirs[:50], "skipped_links": links[:50],
-            "entries": entry[:50], "requirements": any(f == "requirements.txt" for f, _ in files), "config": config(src)}
+            "entries": entry[:50], "requirements": any(f == "requirements.txt" for f, _ in files), "config": {k: v for k, v in config(src).items() if k != "build"}}
+
+
+# ------------------------------------------------------------------ 本地上传的代码包（C-36）
+def clean_name(n):
+    parts = [x for x in n.replace("\\", "/").split("/") if x not in ("", ".")]
+    if ".." in parts or n.startswith(("/", "\\")) or "\0" in n or (parts and re.match(r"^[A-Za-z]:", parts[0])): raise Bad(f"压缩包里有不安全的路径：{n[:100]}")
+    return "/".join(parts)
+
+
+def unzip(path, dst):
+    with zipfile.ZipFile(path) as z:
+        items, total = z.infolist(), 0
+        if len(items) > 2 * MAX_FILES: raise Bad("压缩包里的文件太多，请只打包代码")
+        for i in items:
+            name = i.filename
+            if not i.flag_bits & 0x800:                        # Windows 打的包，中文名多为 GBK
+                raw = name.encode("cp437", "replace")
+                for enc in ("utf-8", "gbk"):
+                    try: name = raw.decode(enc); break
+                    except UnicodeDecodeError: pass
+            rel, mode = clean_name(name), i.external_attr >> 16
+            if not rel or i.is_dir() or stat.S_ISLNK(mode): continue
+            if i.flag_bits & 1: raise Bad("压缩包有密码，请去掉密码重新打包")
+            os.makedirs(os.path.dirname(f"{dst}/{rel}"), exist_ok=True)
+            with z.open(i) as r, open(f"{dst}/{rel}", "wb") as w:
+                head = b""
+                while b := r.read(2**20):                      # 按实际解出的大小计，不信压缩包自己写的
+                    head = head or b[:2]; total += len(b)
+                    if total > MAX_CODE: raise Bad("解压后超过 2 GB；大数据请放到 /data/models 之类的共享目录")
+                    w.write(b)
+            os.chmod(f"{dst}/{rel}", 0o755 if mode & 0o111 or head == b"#!" else 0o644)
+
+
+def untar(path, dst):
+    total = n = 0
+    with tarfile.open(path, "r:*") as t:
+        for m in t:
+            n += 1; total += m.size if m.isreg() else 0
+            if n > 2 * MAX_FILES: raise Bad("压缩包里的文件太多，请只打包代码")
+            if total > MAX_CODE: raise Bad("解压后超过 2 GB；大数据请放到 /data/models 之类的共享目录")
+            m.name = clean_name(m.name)
+            if not m.name or not (m.isreg() or m.isdir() or m.issym() or m.islnk()): continue
+            try: t.extract(m, dst, filter="data")
+            except tarfile.FilterError as e: raise Bad(f"压缩包里有不安全的文件：{m.name[:100]}") from e
+            except KeyError as e: raise Bad(f"压缩包不完整：{m.name[:100]}") from e
+
+
+def plan(src):
+    """这个包怎么在 Pod 里跑：dockerfile | compose（按配置合成 Dockerfile）| direct（直接用平台镜像）；跑不了就说明原因"""
+    c, tops = config(src), os.listdir(src)
+    b = c.get("build") or {}
+    if not isinstance(b, dict): raise Bad("build 写得不对：内容应为 键: 值")
+    df = b.get("dockerfile") or ("Dockerfile" if "Dockerfile" in tops else None)
+    entry = [f for f in tops if f.endswith((".py", ".ipynb", ".sh", ".java", ".jar"))]
+    d = {"mode": "direct", "dockerfile": None, "reason": None, "kind": "java" if "pom.xml" in tops or (entry and all(f.endswith((".java", ".jar")) for f in entry)) else "python"}
+    if df:
+        d.update(mode="dockerfile", dockerfile=str(df))
+        if not inside(f"{src}/{df}", src) or not os.path.isfile(f"{src}/{df}"): d["reason"] = f"包里没有 {df}"
+    elif any(b.get(k) for k in ("base_image", "pip", "requirements", "apt", "env")):
+        d["mode"] = "compose"; compose(b, "x")                 # 先检查写法
+    elif not entry and not c.get("command"):
+        compose_yml = any(re.fullmatch(r"(docker-)?compose\.ya?ml", f) for f in tops)
+        d["reason"] = ("不支持 docker-compose，请改成一个 Dockerfile" if compose_yml else
+                       "最外层没有 Dockerfile，也没有可以启动的代码文件（.py / .ipynb / .sh / .jar），请检查打包的目录，或在 biopulse.yaml 里写 command")
+    if d["mode"] != "direct" and not d["reason"] and not can_build(): d["reason"] = "这个包需要先构建镜像，但平台的镜像构建服务还没有启用"
+    return d
+
+
+def compose(b, base):
+    """按 build 配置合成 Dockerfile：依赖在前、代码在后，改代码不用重装依赖"""
+    items = lambda k: [str(x).strip() for x in (b.get(k) if isinstance(b.get(k), list) else str(b.get(k) or "").split()) if str(x).strip()]
+    base, apt, env, req = str(b.get("base_image") or base), items("apt"), b.get("env") or {}, b.get("requirements")
+    if not re.fullmatch(r"[A-Za-z0-9][\w.:/@-]*", base): raise Bad("build.base_image 不是合法的镜像地址")
+    if not isinstance(env, dict) or any(not re.fullmatch(r"[A-Za-z_]\w*", str(k)) or "\n" in str(v) for k, v in env.items()): raise Bad("build.env 写得不对：应为 名称: 值")
+    if any(not re.fullmatch(r"[\w.+:=~-]+", x) for x in apt): raise Bad("build.apt 写得不对：应为系统包名列表")
+    if any("\n" in x for x in items("pip")) or (req and ("\n" in str(req) or not clean_name(str(req)))): raise Bad("build.pip / build.requirements 写得不对")
+    pip = f"PIP_INDEX_URL={PIP_INDEX} pip install --no-cache-dir --disable-pip-version-check"
+    out = [f"FROM {base}", "USER root", "WORKDIR /app"]
+    if apt: out.append(f"RUN apt-get update && apt-get install -y --no-install-recommends {' '.join(apt)} && rm -rf /var/lib/apt/lists/*")
+    if items("pip"): out.append(f"RUN {pip} {shlex.join(items('pip'))}")
+    if req: out += [f"COPY {json.dumps([str(req), '/tmp/requirements.txt'])}", f"RUN {pip} -r /tmp/requirements.txt"]
+    out += ["COPY . /app", *(f"ENV {k}={json.dumps(str(v), ensure_ascii=False).replace('$', chr(92) + '$')}" for k, v in env.items())]
+    return "\n".join(out) + "\n"
+
+
+def receive(name, f):
+    """接收并解开上传的压缩包；24 小时内没有提交就清掉"""
+    for x in os.listdir(RUNS):
+        if x.startswith("up-") and time.time() - os.lstat(f"{RUNS}/{x}").st_mtime > PKG_KEEP_S: shutil.rmtree(f"{RUNS}/{x}", ignore_errors=True)
+    if shutil.disk_usage(RUNS).free < MIN_FREE: raise Bad("服务器磁盘剩余不足 20 GB，请先删除不用的运行", 409)
+    up = f"up-{os.urandom(4).hex()}"; d = f"{RUNS}/{up}"; os.makedirs(f"{d}/x")
+    try:
+        with open(f"{d}/archive", "wb") as w:
+            while f.left and (b := f.read(2**20)): w.write(b)
+        if f.left: raise Bad("上传中断，请重试")
+        try:
+            if zipfile.is_zipfile(f"{d}/archive"): unzip(f"{d}/archive", f"{d}/x")
+            elif tarfile.is_tarfile(f"{d}/archive"): untar(f"{d}/archive", f"{d}/x")
+            else: raise Bad("只支持 .zip、.tar.gz、.tar 格式的代码包")
+        except (zipfile.BadZipFile, tarfile.TarError, EOFError, NotImplementedError, RuntimeError, UnicodeError, FileExistsError, NotADirectoryError, IsADirectoryError, OSError) as e:
+            if isinstance(e, OSError) and e.errno == 28: raise
+            raise Bad(f"压缩包解不开，请重新打包（{type(e).__name__}）") from e
+        os.remove(f"{d}/archive"); root = f"{d}/x"             # 多套了一层目录时去掉
+        while len(tops := [x for x in os.listdir(root) if x not in ("__MACOSX", ".DS_Store")]) == 1 and os.path.isdir(f"{root}/{tops[0]}") and not os.path.islink(f"{root}/{tops[0]}"): root += "/" + tops[0]
+        os.rename(root, f"{d}/src"); shutil.rmtree(f"{d}/x", ignore_errors=True)
+        with open(f"{d}/name", "w") as w: w.write(name)
+        return {"package_id": up, "name": name, **package(up)}
+    except BaseException:
+        shutil.rmtree(d, ignore_errors=True); raise
+
+
+def pkg_source(up):
+    src = f"{RUNS}/{ident(up, 'up')}/src"
+    if not os.path.isdir(src): raise Bad("上传的代码包已过期，请重新上传", 404)
+    return src
+
+
+def package(up):
+    src = pkg_source(up); files, dirs, links, total = scan(src, PKG_SKIP)
+    if not files: raise Bad("压缩包里没有文件")
+    return {"files": len(files), "bytes": total, "max_bytes": MAX_CODE, "skipped": dirs[:50], "skipped_links": links[:50],
+            "entries": sorted(f for f, _ in files if "/" not in f and f.endswith((".py", ".ipynb", ".sh", ".java", ".jar")))[:50],
+            "requirements": os.path.isfile(f"{src}/requirements.txt"), "config": {k: v for k, v in config(src).items() if k != "build"}, "deploy": plan(src)}
+
+
+# ------------------------------------------------------------------ 构建镜像（C-36）
+def can_build():
+    h = os.environ.get("BUILDKIT_HOST", "")
+    return bool(h) and os.path.exists(h.removeprefix("unix://")) and os.path.exists(BUILDCTL)
+
+
+def note(run, text):
+    with open(f"{RUNS}/{run}/job/log.txt", "a", encoding="utf-8") as f: f.write(f"【平台】{time.strftime('%H:%M:%S')} {text}\n")
+
+
+def build_info(run):
+    try:
+        with open(f"{RUNS}/{run}/build.json") as f: b = json.load(f)
+    except FileNotFoundError: return None
+    if b["state"] == "building":
+        with lock:
+            if run not in builds: start_build(run)             # 服务重启过：接着构建，缓存还在
+    return b
+
+
+def start_build(run):
+    """调用方持有 lock"""
+    builds[run] = None; threading.Thread(target=build, args=(run,), daemon=True).start()
+
+
+def set_build(run, **kw):
+    d = f"{RUNS}/{run}"
+    if not os.path.isdir(d): return
+    with open(f"{d}/build.json.tmp", "w") as f: json.dump(kw, f, ensure_ascii=False)
+    os.replace(f"{d}/build.json.tmp", f"{d}/build.json")
+
+
+def build(run):
+    d = f"{RUNS}/{run}"
+    try:
+        with build_slot:
+            if run in builds: set_build(run, state="done", **do_build(run, d))
+    except Bad as e:
+        if run in builds: note(run, str(e)); set_build(run, state="failed", reason=str(e))
+    except Exception as e:
+        print(f"ERROR build {run}: {e!r}", flush=True)
+        if run in builds: set_build(run, state="failed", reason=f"构建镜像时出错：{type(e).__name__}")
+    finally:
+        shutil.rmtree(f"{d}/ctx", ignore_errors=True); shutil.rmtree(f"{d}/df", ignore_errors=True)
+        with lock: builds.pop(run, None)
+
+
+def do_build(run, d):
+    with open(f"{d}/manifest.json") as f: spec = json.load(f)["build"]
+    for x in ("ctx", "df"): shutil.rmtree(f"{d}/{x}", ignore_errors=True); os.makedirs(f"{d}/{x}")
+    with tarfile.open(f"{d}/code.tar") as t: t.extractall(f"{d}/ctx", filter="tar")
+    dfdir, name = f"{d}/ctx", spec.get("dockerfile")
+    if spec["mode"] == "compose":
+        dfdir, name = f"{d}/df", "Dockerfile"
+        with open(f"{dfdir}/Dockerfile", "w") as f: f.write(spec["text"])
+    image = f"{REGISTRY}/user-code/{run}"; note(run, "开始构建镜像" + ("" if spec["mode"] == "dockerfile" else "，合成的 Dockerfile：\n" + spec["text"]))
+    cmd = [BUILDCTL, "build", "--progress=plain", "--frontend=dockerfile.v0", f"--local=context={d}/ctx", f"--local=dockerfile={dfdir}",
+           f"--opt=filename={name}", f"--output=type=image,name={image}:1,push=true", f"--metadata-file={d}/df/meta.json"]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    with lock:
+        if run in builds: builds[run] = p
+        else: p.terminate()                                    # 刚要开始就被停止
+    late = threading.Timer(BUILD_S, p.terminate); late.start(); t0, last, size = time.time(), "", 0
+    try:
+        with open(f"{d}/job/log.txt", "ab") as log:
+            for line in p.stdout:
+                text = line.decode(errors="replace").split("\r")[-1].rstrip()
+                if re.search(r"^(error|ERROR): ", text): last = text
+                if not text or re.match(r"#\d+ (sha256:|extracting sha256|transferring |resolve |DONE |\.\.\.)", text) or size > 5 * 2**20: continue
+                size += len(text); log.write(text.encode() + b"\n"); log.flush()
+        code = p.wait()
+    finally: late.cancel()
+    if code:
+        if time.time() - t0 >= BUILD_S: raise Bad(f"构建镜像超过 {BUILD_S // 60} 分钟，已停止")
+        if m := re.search(r'process "(.*)" did not complete successfully: exit code: (\d+)', last): raise Bad(f"构建镜像失败：{m[1].removeprefix('/bin/sh -c ')[:200]} 退出码 {m[2]}，详见日志")
+        raise Bad(f"构建镜像失败：{re.sub(r'^(error: |ERROR: |failed to solve: )+', '', last)[:300] or f'退出码 {code}'}")
+    with open(f"{d}/df/meta.json") as f: digest = json.load(f)["containerimage.digest"]
+    out = image_config(f"user-code/{run}", digest); note(run, f"镜像构建完成，用时 {time.time() - t0:.0f} 秒")
+    return {"image": f"{image}@{digest}", **out}
+
+
+def registry(method, path, accept="*/*"):
+    req = urllib.request.Request(f"http://{REGISTRY}/v2/{path}", method=method, headers={"Accept": accept})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=20) as r: return r.read(16 * 2**20)
+
+
+def image_config(repo, digest):
+    """镜像自己的工作目录和启动命令；工作目录会换成可写的结果目录，所以不能是系统目录"""
+    kinds = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+    m = json.loads(registry("GET", f"{repo}/manifests/{digest}", kinds))
+    if "manifests" in m:
+        one = next((x for x in m["manifests"] if x.get("platform", {}).get("architecture") == "amd64"), None)
+        if not one: raise Bad("镜像没有 linux/amd64 版本，不能在这里运行")
+        m = json.loads(registry("GET", f"{repo}/manifests/{one['digest']}", kinds))
+    c = json.loads(registry("GET", f"{repo}/blobs/{m['config']['digest']}")).get("config") or {}
+    wd = os.path.normpath(c.get("WorkingDir") or "/")
+    if re.fullmatch(r"//?|/(usr|opt|var|home|data|root|srv|mnt|run)|/usr/(local|bin|lib|sbin|share)|/(proc|sys|dev|etc|bin|sbin|lib|lib64|boot|tmp|job|opt/notebook|data/models)(/.*)?", wd):
+        raise Bad(f"Dockerfile 里请用 WORKDIR 指定一个单独的代码目录，例如 /app（现在是 {wd}）")
+    env = dict(x.split("=", 1) for x in c.get("Env") or [] if "=" in x)
+    return {"workdir": wd, "cmd": [*(c.get("Entrypoint") or []), *(c.get("Cmd") or [])], "ptp_workdir": env.get("PTP_WORKDIR") == "/work" and wd != "/work"}
+
+
+def cancel_build(run):
+    with lock: p = builds.pop(run, None)
+    if p: p.terminate()
+    if os.path.isfile(f"{RUNS}/{run}/build.json"): set_build(run, state="failed", reason="已停止")
+
+
+def remove(run, keep_image):
+    with lock: p = builds.pop(run, None)
+    if p: p.terminate()
+    b = load_json(f"{RUNS}/{run}/build.json")
+    if b.get("image") and not keep_image:
+        repo, digest = b["image"].removeprefix(f"{REGISTRY}/").split("@")
+        try: registry("DELETE", f"{repo}/manifests/{digest}")
+        except (urllib.error.URLError, OSError) as e: print(f"WARN image of {run} not deleted: {e!r}", flush=True)
+    shutil.rmtree(f"{RUNS}/{run}", ignore_errors=True)
+
+
+def load_json(p):
+    try:
+        with open(p) as f: return json.load(f)
+    except FileNotFoundError: return {}
 
 
 def copy_site(home, dst):
@@ -101,26 +375,36 @@ def create(body):
             if not os.path.isfile(f"{old}/code.tar"): raise Bad("原来的代码快照已删除", 404)
             os.link(f"{old}/code.tar", f"{d}/code.tar")
             with open(f"{old}/manifest.json") as f: m = json.load(f)
+            done = load_json(f"{old}/build.json")
+            if done.get("state") == "done": set_build(run, **done)   # 镜像已经有了，不重新构建
             if os.path.isdir(f"{old}/job/site"): shutil.copytree(f"{old}/job/site", f"{d}/job/site", symlinks=True)
         else:
-            home, src = source(body.get("ws"), body.get("dir") or "")
-            files, dirs, links, total = scan(src)
+            if up := body.get("package"): home, src = None, pkg_source(up)
+            else: home, src = source(body.get("ws"), body.get("dir") or "")
+            files, dirs, links, total = scan(src, PKG_SKIP if up else SKIP)
             if not files: raise Bad("这个目录里没有可以提交的文件")
             if total > MAX_CODE: raise Bad(f"这个目录有 {total / 2**30:.1f} GB，超过 2 GB 上限；大数据请放到 /data/models 之类的共享目录")
             h = hashlib.sha256()
             with tarfile.open(f"{d}/code.tar", "w") as t:
                 for rel, _ in files: t.add(f"{src}/{rel}", rel, recursive=False)
             m = {"files": len(files), "bytes": total, "skipped": dirs[:50], "skipped_links": links[:50]}
-            copy_site(home, f"{d}/job/site")
-        with tarfile.open(f"{d}/code.tar") as t: t.extractall(f"{d}/job/work", filter="tar")
+            if up:
+                with open(f"{RUNS}/{up}/name") as f: m["package_name"] = f.read()
+            if home: copy_site(home, f"{d}/job/site")
+            if up and (how := plan(src))["reason"]: raise Bad(how["reason"])
+            if up and how["mode"] != "direct":
+                m["build"] = {"mode": how["mode"], "dockerfile": how["dockerfile"]}
+                if how["mode"] == "compose": m["build"]["text"] = compose(config(src)["build"], body.get("base") or "")
+        built = m.get("build"); root = f"{d}/ctx" if built else f"{d}/job/work"   # 要构建的：job/work 留空，由 Pod 用镜像里的工作目录填充
+        with tarfile.open(f"{d}/code.tar") as t: t.extractall(root, filter="tar")
         base = {}
         if not body.get("from"):
             for rel, _ in files:                               # 按快照内容（而不是原目录）算指纹
-                p = f"{d}/job/work/{rel}"
+                p = f"{root}/{rel}"
                 h.update(rel.encode() + b"\0")
                 if os.path.islink(p): h.update(os.readlink(p).encode()); continue
                 with open(p, "rb") as f: h.update(hashlib.file_digest(f, "sha256").digest())
-                if rel.endswith(".py"):                        # 语法错误当场报，不用等到排上显存
+                if rel.endswith(".py") and not built:                        # 语法错误当场报，不用等到排上显存
                     try:
                         with open(p, "rb") as f: compile(f.read(), rel, "exec", dont_inherit=True)
                     except (SyntaxError, ValueError) as e: raise Bad(f"代码有语法错误：{rel} 第 {getattr(e, 'lineno', None) or '?'} 行，{getattr(e, 'msg', e)}") from e
@@ -130,6 +414,8 @@ def create(body):
                 s = os.lstat(f"{b}/{n}"); base[os.path.relpath(f"{b}/{n}", f"{d}/job/work")] = [s.st_size, s.st_mtime_ns]
         m["base"] = base
         with open(f"{d}/manifest.json", "w") as f: json.dump(m, f)
+        shutil.rmtree(f"{d}/ctx", ignore_errors=True)
+        if built and not os.path.exists(f"{d}/build.json"): set_build(run, state="building"); start_build(run)
     except BaseException:
         shutil.rmtree(d, ignore_errors=True); raise
     return {k: v for k, v in m.items() if k != "base"}
@@ -141,9 +427,9 @@ def safe_open(run, rel):
     return os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW), "rb")
 
 
-def load(run, rel, default):
+def load(run, rel, default, limit=2**20):
     try:
-        with safe_open(run, rel) as f: return json.loads(f.read(2**20))
+        with safe_open(run, rel) as f: return json.loads(f.read(limit))
     except (Bad, OSError, ValueError): return default
 
 
@@ -157,7 +443,9 @@ def detail(run):
                 try: points.append(json.loads(line))
                 except ValueError: pass
     except Bad: pass
-    with open(f"{d}/manifest.json") as f: base = json.load(f)["base"]
+    with open(f"{d}/manifest.json") as f: m = json.load(f)
+    base = load(run, "base.json", None, 32 * 2**20) if m.get("build") else m["base"]   # 构建的镜像：Pod 启动时记下初始文件
+    if not isinstance(base, dict): base = {}
     out, work = [], f"{d}/job/work"
     for b, dirs, names in os.walk(work):
         dirs[:] = sorted(x for x in dirs if x not in ("__pycache__", ".ipynb_checkpoints"))
@@ -167,7 +455,13 @@ def detail(run):
             rel = os.path.relpath(f"{b}/{n}", work)
             if not os.path.islink(f"{b}/{n}") and base.get(rel) != [s.st_size, s.st_mtime_ns]:
                 out.append({"path": rel, "size": s.st_size, "mtime": s.st_mtime})
-    return {"status": load(run, "status.json", {}), "metrics": points[-5000:], "files": out[:500], "files_total": len(out)}
+    return {"status": load(run, "status.json", {}), "metrics": points[-5000:], "files": out[:500], "files_total": len(out), "build": build_info(run)}
+
+
+class Body:
+    """请求体，最多读 n 字节"""
+    def __init__(self, f, n): self.f, self.left = f, n
+    def read(self, k): b = self.f.read(min(k, self.left)); self.left = self.left - len(b) if b else self.left; return b
 
 
 class H(BaseHTTPRequestHandler):
@@ -181,17 +475,26 @@ class H(BaseHTTPRequestHandler):
     def route(self):
         u = urlsplit(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/health": return self.reply({"status": "ok"})
-        n = int(self.headers.get("Content-Length") or 0); raw = self.rfile.read(min(n, 65536))
+        n = int(self.headers.get("Content-Length") or 0)
+        big = u.path == "/packages"; raw = b"" if big else self.rfile.read(min(n, 65536))
+        if big: self.close_connection = True                   # 出错时不再读剩下的内容
         if not hmac.compare_digest((self.headers.get("Authorization") or "").encode(), f"Bearer {TOKEN}".encode()): return self.reply({"message": "unauthorized"}, 401)
         try:
             if u.path == "/preview": return self.reply(preview(q.get("ws"), q.get("dir", "")))
+            if big and self.command == "POST":
+                if n > MAX_CODE: raise Bad("代码包超过 2 GB 上限；大数据请放到 /data/models 之类的共享目录")
+                f = Body(self.rfile, n)
+                try: return self.reply(receive(q.get("name", "")[:200], f), 201)
+                finally:
+                    while f.left and f.read(2**20): pass       # 读完再断开，对方才收得到错误原因
             if u.path == "/runs" and self.command == "POST":
                 with lock: return self.reply(create(json.loads(raw)), 201)
             _, root, run, *rest = [*u.path.split("/"), "", ""]
             if root != "runs": raise Bad("not found", 404)
             ident(run, "run")
             if self.command == "DELETE":
-                shutil.rmtree(f"{RUNS}/{run}", ignore_errors=True); return self.reply({})
+                remove(run, bool(q.get("keep_image"))); return self.reply({})
+            if rest[0] == "cancel-build" and self.command == "POST": cancel_build(run); return self.reply({})
             if rest[0] == "log": return self.log_part(run, q)
             if rest[0] == "file": return self.send_file(run, q)
             return self.reply(detail(run))

@@ -926,6 +926,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/code-packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Package
+         * @description 从本地上传代码包（请求体就是 .zip / .tar.gz 文件，≤ 2 GB），返回它能不能直接在 Pod 里运行、怎么运行。
+         *
+         *     24 小时内用返回的 package_id 提交 POST /v1/code-runs，过期自动清理。
+         */
+        post: operations["upload_package_v1_code_packages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/code-runs": {
         parameters: {
             query?: never;
@@ -1234,8 +1256,21 @@ export interface components {
         RunBody: {
             /** Name */
             name: string;
-            /** Workspace Id */
-            workspace_id: string;
+            /**
+             * Workspace Id
+             * @description 代码来自这个开发环境
+             */
+            workspace_id?: string | null;
+            /**
+             * Package Id
+             * @description 代码来自刚上传的代码包，见 POST /v1/code-packages
+             */
+            package_id?: string | null;
+            /**
+             * Image Id
+             * @description 代码包用哪个平台镜像运行；自带 Dockerfile 时忽略
+             */
+            image_id?: string | null;
             /**
              * Dir
              * @description 开发环境里的代码目录，相对家目录
@@ -1247,7 +1282,11 @@ export interface components {
              * @description 用这次运行的代码快照重新运行，忽略 dir
              */
             from_run?: string | null;
-            /** Command */
+            /**
+             * Command
+             * @description 自带 Dockerfile 的代码包可以留空 = 用镜像的启动命令
+             * @default
+             */
             command: string;
             /**
              * Smoke Command
@@ -3578,6 +3617,45 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_package_v1_code_packages_post: {
+        parameters: {
+            query: {
+                filename: string;
+            };
+            header?: {
+                authorization?: string | null;
+                "x-api-key"?: string | null;
+                "x-tenant"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };

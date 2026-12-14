@@ -3177,6 +3177,68 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/code-packages:
+    post:
+      tags:
+      - code-runs
+      summary: Upload Package
+      description: '从本地上传代码包（请求体就是 .zip / .tar.gz 文件，≤ 2 GB），返回它能不能直接在 Pod 里运行、怎么运行。
+
+
+        24 小时内用返回的 package_id 提交 POST /v1/code-runs，过期自动清理。'
+      operationId: upload_package_v1_code_packages_post
+      parameters:
+      - name: filename
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 200
+          title: Filename
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: x-api-key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Api-Key
+      - name: x-tenant
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
   /v1/code-runs:
     post:
       tags:
@@ -3888,8 +3950,23 @@ components:
           minLength: 1
           title: Name
         workspace_id:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Workspace Id
+          description: 代码来自这个开发环境
+        package_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Package Id
+          description: 代码来自刚上传的代码包，见 POST /v1/code-packages
+        image_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Image Id
+          description: 代码包用哪个平台镜像运行；自带 Dockerfile 时忽略
         dir:
           type: string
           maxLength: 500
@@ -3905,8 +3982,9 @@ components:
         command:
           type: string
           maxLength: 2000
-          minLength: 1
           title: Command
+          description: 自带 Dockerfile 的代码包可以留空 = 用镜像的启动命令
+          default: ''
         smoke_command:
           anyOf:
           - type: string
@@ -3942,8 +4020,6 @@ components:
       type: object
       required:
       - name
-      - workspace_id
-      - command
       title: RunBody
     StartBody:
       properties:

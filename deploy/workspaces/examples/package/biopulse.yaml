@@ -1,0 +1,7 @@
+# 默认设置，上传后还可以在页面上改
+command: python -u train.py --steps 600
+smoke: python -u train.py --steps 20      # 先试跑几步，出错就不再继续
+gpumem_gb: 2
+cpu: 2
+memory_gb: 4
+max_hours: 1
