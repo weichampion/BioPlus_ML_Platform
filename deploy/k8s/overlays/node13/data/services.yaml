@@ -43,8 +43,8 @@ spec:
             - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: biopulse-data, key: POSTGRES_PASSWORD}}}
             - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
           resources: {requests: {cpu: 500m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
-          readinessProbe: {exec: {command: [pg_isready, -U, biopulse, -d, biopulse]}, periodSeconds: 5}
-          livenessProbe: {exec: {command: [pg_isready, -U, biopulse, -d, biopulse]}, initialDelaySeconds: 30, periodSeconds: 10}
+          readinessProbe: {exec: {command: [pg_isready, -U, biopulse, -d, biopulse]}, periodSeconds: 5, timeoutSeconds: 5}
+          livenessProbe: {exec: {command: [pg_isready, -U, biopulse, -d, biopulse]}, initialDelaySeconds: 30, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6}
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
           volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
       volumes: [{name: data, persistentVolumeClaim: {claimName: postgres-data}}]
