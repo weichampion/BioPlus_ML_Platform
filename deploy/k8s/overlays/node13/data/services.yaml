@@ -71,7 +71,8 @@ spec:
     spec:
       priorityClassName: platform
       nodeSelector: {kubernetes.io/hostname: llm1}
-      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001,
+      # 数据文件很多，逐个改属主会超过挂载时限，重启后起不来；根目录属主对就跳过
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: OnRootMismatch,
                         seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: rustfs
