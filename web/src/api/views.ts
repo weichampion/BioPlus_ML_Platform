@@ -74,7 +74,7 @@ export interface GpuAllocation { node: string; namespace: string; pod: string; p
 export interface Workload { kind: "run" | "service"; id: string; name: string; created_by: string; status: string; phase: string | null;
   started_at: string | null; cpu: number; memory_gb: number; gpumem_mb: number; max_hours: number | null;
   latest: Record<string, number>; pods: { pod: string; cpu: number; memory_mb: number }[];
-  cpu_used: number | null; memory_used_mb: number | null }
+  cpu_used: number | null; memory_used_mb: number | null; progress?: RunProgress | null }
 export interface Lease { gpu_id: string; tenant: string; job_id: string; priority: number; state: string; preemptible: boolean;
   heartbeat_at: string; acquired_at: string; preempted_by: string | null;
   waiters: { job_id: string; tenant: string; priority: number; enqueued_at: string }[] }
@@ -214,7 +214,9 @@ export interface CodeRun { run_id: string; name: string; workspace_id: string | 
   command: string; smoke_command: string | null; cpu: number; memory_gb: number; gpumem_mb: number; max_hours: number; status: CodeRunStatus; reason: string | null;
   code: { sha256: string; files: number; bytes: number; skipped: string[]; skipped_links: string[]; build?: { mode: string; dockerfile: string | null }; infer?: string; input?: string }; metrics: Record<string, number> | null;
   created_by: string; created_at: string; started_at: string | null; finished_at: string | null;
-  phase?: string; phase_detail?: string; progress?: { done: number; total: number } | null }
+  phase?: string; phase_detail?: string; progress?: RunProgress | null }
+/** 进度：percent 0~100；end_at 为预计结束的秒级时间戳 */
+export interface RunProgress { percent: number; done: number | null; total: number | null; end_at: number | null }
 export interface CodeRunDetail extends CodeRun { points: Record<string, number>[]; files: { path: string; size: number; mtime: number }[]; files_total: number; failed_at: string | null; store_ok: boolean;
   found_model: string | null; saved_models: { model_id: string; name: string; version: number }[]; used_model: { name: string; version: number } | null }
 export interface RunPreview { files: number; bytes: number; max_bytes: number; skipped: string[]; skipped_links: string[]; entries: string[]; requirements: boolean;

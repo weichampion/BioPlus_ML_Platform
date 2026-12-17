@@ -8,7 +8,7 @@ import { api } from "../api/client";
 import type { CodeRunDetail } from "../api/views";
 import { useAuth } from "../auth";
 import { ErrorBanner } from "../components/QuotaBanner";
-import { fmtBytes, fmtNum, isActive, isResult, InferRun, modelLabel, runSource, runTime, SaveModel, SubmitRun, topMetrics, useTrainedModels } from "../components/runs";
+import { etaText, fmtBytes, fmtNum, isActive, isResult, InferRun, modelLabel, runSource, runTime, SaveModel, SubmitRun, topMetrics, useTrainedModels } from "../components/runs";
 import { LineChart } from "../components/TrainingProgress";
 import { JobStatusTag, PageHeader } from "../components/ui";
 import { specText, workspaceError } from "../components/workspaces";
@@ -79,6 +79,7 @@ export default function RunDetail() {
   const maxX = Math.max(0, ...charts.flatMap((c) => c.s.map((p) => p.x)));
   const last: Record<string, number> = Object.assign({}, ...r.points);
   const pg = r.progress;
+  const eta = etaText(pg, r.started_at, r.max_hours);
   return (
     <>
       <PageHeader title={<Space wrap>{r.name}<JobStatusTag status={r.status} /></Space>}
@@ -92,7 +93,13 @@ export default function RunDetail() {
           { title: r.smoke_command ? "试跑" : "不试跑" }, { title: "正式运行" }, { title: "完成" }]} />
         {active && (r.phase === "building" || r.phase === "queued" || r.phase === "starting" || r.phase === "unknown") && <Alert style={{ marginTop: 16 }} type={r.phase === "unknown" ? "warning" : "info"} showIcon message={r.phase_detail || "正在准备"}
           description={r.phase === "queued" ? "有空位后自动开始，可以关掉页面" : r.phase === "building" ? "构建完自动开始运行，可以关掉页面" : undefined} />}
-        {active && pg && <Progress style={{ marginTop: 16 }} percent={pg.total ? Math.floor((pg.done / pg.total) * 100) : 0} format={() => `${pg.done} / ${pg.total}`} status="active" />}
+        {active && pg && <div style={{ marginTop: 16 }}>
+          <Progress percent={Math.floor(pg.percent)} format={() => pg.total ? `${Math.floor(pg.percent)}% · ${pg.done} / ${pg.total}` : `${Math.floor(pg.percent)}%`} status="active" />
+          <Typography.Text type={eta?.late ? "warning" : "secondary"}>{eta?.text ?? "正在估算预计结束时间"}</Typography.Text>
+        </div>}
+        {active && !pg && r.phase === "running" && <Typography.Paragraph type="secondary" style={{ marginTop: 16, marginBottom: 0 }}>
+          想看到进度百分比和预计结束时间：指标里带上总步数，例如 <Typography.Text code>{'print({"step": 100, "total_steps": 5000, "loss": 0.5})'}</Typography.Text>，
+          或直接打印完成比例 <Typography.Text code>{'{"progress": 0.02}'}</Typography.Text>；用 tqdm 进度条也可以。</Typography.Paragraph>}
         {r.status === "failed" && <Alert style={{ marginTop: 16 }} type="error" showIcon message={r.reason} />}
         {r.status === "succeeded" && r.reason && <Alert style={{ marginTop: 16 }} type="warning" showIcon message={r.reason} />}
         {r.status === "canceled" && <Alert style={{ marginTop: 16 }} type="warning" showIcon message={r.reason || "已停止"} />}

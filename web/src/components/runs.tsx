@@ -5,7 +5,7 @@ import { InboxOutlined, UploadOutlined } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { api, uploadBinary } from "../api/client";
-import type { CodePackage, CodeRun, RunPreview, TrainedModel, WorkspaceImage } from "../api/views";
+import type { CodePackage, CodeRun, RunPreview, RunProgress, TrainedModel, WorkspaceImage } from "../api/views";
 import { fmtDuration } from "./TrainingProgress";
 import { JobStatusTag } from "./ui";
 import { workspaceError } from "./workspaces";
@@ -13,8 +13,23 @@ import { workspaceError } from "./workspaces";
 export const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 2 ** 20 ? `${(n / 1024).toFixed(0)} KB` : n < 2 ** 30 ? `${(n / 2 ** 20).toFixed(1)} MB` : `${(n / 2 ** 30).toFixed(2)} GB`);
 export const isActive = (r: Pick<CodeRun, "status">) => r.status === "queued" || r.status === "running";
 /** 各框架自动打印的辅助数值，不是用户关心的结果 */
-const NOISE = /^(t|epoch|step|learning_rate|lr|grad_norm|total_flos|.*(_runtime|_per_second|_flos))$/;
+const NOISE = /^(t|epoch|step|learning_rate|lr|grad_norm|total_flos|total_steps|max_steps|num_steps|total_step|progress|eta_s|eta_min|.*(_runtime|_per_second|_flos))$/;
 export const isResult = (k: string) => !NOISE.test(k);
+/** 预计结束时间：今天的只写时刻，其余带日期 */
+export function fmtClock(sec: number): string {
+  const d = new Date(sec * 1000), hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
+  return days === 0 ? `今天 ${hm}` : days === 1 ? `明天 ${hm}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+}
+/** "预计 今天 21:40 结束（还要 3 小时 5 分钟）"；超过最长运行时间的话提示会被提前停止 */
+export function etaText(p: RunProgress | null | undefined, startedAt: string | null, maxHours: number | null): { text: string; late: boolean } | null {
+  if (!p?.end_at) return null;
+  const left = p.end_at - Date.now() / 1000;
+  const limit = startedAt && maxHours ? new Date(startedAt).getTime() / 1000 + maxHours * 3600 : null;
+  const late = !!limit && p.end_at > limit;
+  const text = left <= 60 ? "即将结束" : `预计 ${fmtClock(p.end_at)} 结束（还要 ${fmtDuration(left)}）`;
+  return { text: late ? `${text}，超过最长运行时间，会在 ${fmtClock(limit!)} 被停止` : text, late };
+}
 export const fmtNum = (v: number) => (Number.isInteger(v) ? String(v) : Math.abs(v) >= 100 ? v.toFixed(1) : String(Number(v.toPrecision(4))));
 export function runTime(r: CodeRun): string {
   if (!r.started_at) return "—";

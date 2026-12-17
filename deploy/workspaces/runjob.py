@@ -88,8 +88,9 @@ def run(cmd, cwd, main=False, deadline=None):
             write(parts[-1]); tail = [*tail[-14:], parts[-1]]
         if b"\r" in buf:
             *_, last = [x for x in buf.split(b"\r") if x.strip()] or [b""]
-            if m := re.search(r"(\d+)/(\d+) \[", last.decode(errors="replace")):
-                st["progress"] = {"done": int(m[1]), "total": int(m[2])}
+            if m := re.search(r"(\d+)/(\d+) \[[^<\]]*<?((?:\d+:)?\d+:\d+)?", last.decode(errors="replace")):
+                eta = sum(int(x) * 60 ** i for i, x in enumerate(reversed(m[3].split(":")))) if m[3] else None
+                st["progress"] = {"done": int(m[1]), "total": int(m[2]), "eta_s": eta, "t": time.time()}
             if len(buf) > 2**20: buf = buf[-65536:]
         save(force=False)
         if deadline and time.time() > deadline and not timed_out: timed_out, killed_at = True, time.time(); kill(signal.SIGTERM)

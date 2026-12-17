@@ -1,5 +1,5 @@
 // 资源与调度（管理员 / SRE）：GPU 实际使用（DCGM）+ 分配（K8s/HAMi）、GPU Lease 排队、批处理调度、在线并发
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Alert, Card, Col, Descriptions, Empty, Progress, Row, Space, Statistic, Switch, Table, Tabs, Tag, Tooltip, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
@@ -11,6 +11,7 @@ import { fmtWait, Gauge, PageHeader, PriorityTag, RatioBar, SegmentBar } from ".
 import { ClusterPanel } from "../components/ClusterPanel";
 import { WorkspaceAdmin } from "../components/WorkspaceAdmin";
 import { fmtDuration } from "../components/TrainingProgress";
+import { etaText } from "../components/runs";
 
 const PRIO_SEG = (m: Record<string, number>) => [
   { key: "urgent", label: "加急", color: "#e5484d", value: m.urgent ?? 0 },
@@ -231,15 +232,20 @@ function ResourceOverview() {
 }
 
 /** 一句话的训练进度：第几步、损失、本阶段还剩多久（取训练脚本打印的指标） */
-function progressText(m: Record<string, number>): string {
-  const parts: string[] = [];
+function progressText(w: Workload): ReactNode {
+  const m = w.latest, parts: string[] = [];
   if (m.step != null) parts.push(`第 ${Math.round(m.step)} 步`);
   else if (m.epoch != null) parts.push(`第 ${Math.round(m.epoch)} 轮`);
   const loss = m.loss ?? m.train_loss;
   if (loss != null) parts.push(`loss ${loss.toPrecision(4)}`);
   if (m.val_loss != null) parts.push(`val_loss ${m.val_loss.toPrecision(4)}`);
-  if (m.eta_min != null) parts.push(`剩余约 ${fmtDuration(m.eta_min * 60)}`);
-  return parts.join(" · ") || "—";
+  const pg = w.progress, eta = etaText(pg, w.started_at, w.max_hours);
+  if (!pg) return parts.join(" · ") || "—";
+  return <div style={{ minWidth: 220 }}>
+    <Progress size="small" percent={Math.floor(pg.percent)} status="active" />
+    <div>{parts.join(" · ")}</div>
+    <Typography.Text type={eta?.late ? "warning" : "secondary"}>{eta?.text ?? "正在估算预计结束时间"}</Typography.Text>
+  </div>;
 }
 
 /** 一行文字 + 一条细进度条：实际 / 申请 */
@@ -282,7 +288,7 @@ function WorkloadTable({ items, allocations }: { items: Workload[]; allocations:
           <UsageBar text={`${w.cpu_used ?? "—"} / ${w.cpu} 核`} value={w.cpu_used} total={w.cpu} /> },
         { title: "内存（实际 / 申请）", width: 170, render: (_: unknown, w: Workload) =>
           <UsageBar text={`${fmtMb(w.memory_used_mb)} / ${w.memory_gb} GB`} value={w.memory_used_mb} total={w.memory_gb * 1024} /> },
-        { title: "训练进度", render: (_: unknown, w: Workload) => w.kind === "run" ? progressText(w.latest) : "—" },
+        { title: "训练进度", render: (_: unknown, w: Workload) => w.kind === "run" ? progressText(w) : "—" },
         { title: "已运行", width: 120, render: (_: unknown, w: Workload) => {
           if (!w.started_at) return "—";
           const s = (Date.now() - new Date(w.started_at).getTime()) / 1000;

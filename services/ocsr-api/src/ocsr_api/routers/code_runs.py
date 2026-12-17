@@ -104,6 +104,49 @@ def _last(points: list[dict]) -> dict:
     return out
 
 
+TOTAL_KEYS = ("total_steps", "max_steps", "num_steps", "total_step")
+ETA_WINDOW = 1800                                       # 按最近半小时的速度外推剩余时间
+
+
+def _frac(p: dict, total: float | None) -> float | None:
+    if (f := p.get("progress")) is not None and f >= 0:
+        return min(1.0, f / 100 if f > 1 else f)
+    if total and p.get("step") is not None:
+        return min(1.0, p["step"] / total)
+    return None
+
+
+def _progress(bar: dict | None, points: list[dict]) -> dict | None:
+    """进度百分比和预计结束时间（C-35）。
+
+    优先用指标：程序每行打印 step + total_steps（或直接打印 progress，0~1 或百分数）；
+    没有就用 tqdm 进度条（runjob.py 解析，带剩余时间）。预计结束 = 最近一段的速度外推，按秒级时间戳返回。
+    """
+    total, track = None, []
+    for p in points:
+        total = next((p[k] for k in TOTAL_KEYS if p.get(k)), total)
+        if (f := _frac(p, total)) is not None and p.get("t") is not None:
+            track.append((p["t"], f))
+    if track:
+        t1, f1 = track[-1]
+        out: dict = {"percent": round(f1 * 100, 1), "done": None, "total": None, "end_at": None}
+        last = next(p for p in reversed(points) if _frac(p, total) is not None)
+        if total and last.get("step") is not None and "progress" not in last:
+            out.update(done=int(last["step"]), total=int(total))
+        t0, f0 = next(((t, f) for t, f in track if t >= t1 - ETA_WINDOW), track[0])
+        if f1 >= 1:
+            out["end_at"] = t1
+        elif t1 - t0 >= 30 and f1 > f0:
+            out["end_at"] = round(t1 + (1 - f1) * (t1 - t0) / (f1 - f0))
+        return out
+    if bar and bar.get("total"):
+        eta = bar.get("eta_s")
+        end = round(bar["t"] + eta) if eta is not None and bar.get("t") else None
+        return {"percent": round(min(1.0, bar["done"] / bar["total"]) * 100, 1), "done": bar["done"],
+                "total": bar["total"], "end_at": end}
+    return None
+
+
 def _advance(st: AppState, run: dict) -> dict:
     """构建完就起 Pod。页面轮询和后台线程可能同时进来，靠行锁保证只提交一次；集群暂时拒绝就下次再试。"""
     rt, rid = _store_rt(st), run["run_id"]
@@ -193,7 +236,7 @@ def _sync(st: AppState, run: dict) -> tuple[dict, dict | None]:
             _auto_save(st, {**run, **new})
         run = {**_run(st, run["run_id"])}
     if run["status"] in ACTIVE:
-        run.update(phase=s.get("phase") or state, phase_detail=why, progress=s.get("progress"))
+        run.update(phase=s.get("phase") or state, phase_detail=why, progress=_progress(s.get("progress"), d["metrics"]))
     return run, d
 
 
@@ -593,11 +636,11 @@ def active_workloads(st: AppState) -> list[dict]:
         out.append({"kind": "run", "id": run["run_id"], "name": run["name"], "created_by": run["created_by"],
                     "status": run["status"], "phase": run.get("phase"), "started_at": run["started_at"],
                     "cpu": run["cpu"], "memory_gb": run["memory_gb"], "gpumem_mb": run["gpumem_mb"],
-                    "max_hours": run["max_hours"], "latest": latest})
+                    "max_hours": run["max_hours"], "latest": latest, "progress": run.get("progress")})
     for s in svcs:
         out.append({"kind": "service", "id": s["service_id"], "name": s["name"], "created_by": s["created_by"],
                     "status": s["status"], "phase": "ready" if s["ready_at"] else "starting",
                     "started_at": s["started_at"],
                     "cpu": s["cpu"], "memory_gb": s["memory_gb"], "gpumem_mb": s["gpumem_mb"], "max_hours": None,
-                    "latest": {}})
+                    "latest": {}, "progress": None})
     return out
