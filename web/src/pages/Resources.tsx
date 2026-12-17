@@ -1,6 +1,6 @@
 // 资源与调度（管理员 / SRE）：GPU 实际使用（DCGM）+ 分配（K8s/HAMi）、GPU Lease 排队、批处理调度、在线并发
 import { useState } from "react";
-import { Alert, Card, Col, Descriptions, Empty, Row, Space, Statistic, Switch, Table, Tabs, Tag, Tooltip, Typography } from "antd";
+import { Alert, Card, Col, Descriptions, Empty, Progress, Row, Space, Statistic, Switch, Table, Tabs, Tag, Tooltip, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
@@ -242,6 +242,19 @@ function progressText(m: Record<string, number>): string {
   return parts.join(" · ") || "—";
 }
 
+/** 一行文字 + 一条细进度条：实际 / 申请 */
+function UsageBar({ text, value, total }: { text: string; value: number | null; total: number }) {
+  const pct = value != null && total ? Math.min(100, (value / total) * 100) : 0;
+  return <div style={{ fontSize: 12 }}>{text}
+    <Progress percent={Math.round(pct)} showInfo={false} size="small" strokeColor={pct >= 90 ? "#e5484d" : pct >= 70 ? "#e8a33d" : "#2da44e"} />
+  </div>;
+}
+
+const PHASE: Record<string, [string, string]> = {
+  running: ["运行中", "green"], ready: ["就绪", "green"], starting: ["启动中", "blue"], building: ["构建镜像", "blue"],
+  queued: ["排队", "default"], unknown: ["状态未知", "orange"],
+};
+
 function WorkloadTable({ items, allocations }: { items: Workload[]; allocations: GpuAllocation[] }) {
   const gpu = (id: string) => allocations.filter((a) => a.code_run === id);
   return (
@@ -251,21 +264,24 @@ function WorkloadTable({ items, allocations }: { items: Workload[]; allocations:
           {w.kind === "run" ? <Link to={`/runs/${w.id}`}>{w.name}</Link> : <span>{w.name}</span>}
           <Space size={4}><Tag color={w.kind === "run" ? "purple" : "blue"}>{w.kind === "run" ? "代码运行" : "在线接口"}</Tag>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>{w.created_by}</Typography.Text></Space></Space> },
-        { title: "状态", width: 90, render: (_: unknown, w: Workload) => <Tag color={w.phase === "running" || w.phase === "ready" ? "green" : "default"}>{w.phase ?? w.status}</Tag> },
+        { title: "状态", width: 90, render: (_: unknown, w: Workload) => {
+          const [label, color] = PHASE[w.phase ?? w.status] ?? [w.phase ?? w.status, "default"];
+          return <Tag color={color}>{label}</Tag>;
+        } },
         { title: "GPU 显存（实际 / 申请）", width: 190, render: (_: unknown, w: Workload) => {
           if (!w.gpumem_mb) return <Typography.Text type="secondary">不用 GPU</Typography.Text>;
           const a = gpu(w.id);
           const used = a.some((x) => x.mem_used_mb != null) ? a.reduce((s, x) => s + (x.mem_used_mb ?? 0), 0) : null;
-          return <RatioBar label={`${fmtMb(used)} / ${fmtMb(w.gpumem_mb)}`} value={used} total={w.gpumem_mb} />;
+          return <UsageBar text={`${fmtMb(used)} / ${fmtMb(w.gpumem_mb)}`} value={used} total={w.gpumem_mb} />;
         } },
         { title: "GPU 利用率", width: 90, render: (_: unknown, w: Workload) => {
           const u = gpu(w.id).map((x) => x.util_pct).filter((x): x is number => x != null);
           return u.length ? `${Math.round(Math.max(...u))}%` : "—";
         } },
         { title: "CPU（实际 / 申请）", width: 150, render: (_: unknown, w: Workload) =>
-          <RatioBar label={`${w.cpu_used ?? "—"} / ${w.cpu} 核`} value={w.cpu_used} total={w.cpu} /> },
+          <UsageBar text={`${w.cpu_used ?? "—"} / ${w.cpu} 核`} value={w.cpu_used} total={w.cpu} /> },
         { title: "内存（实际 / 申请）", width: 170, render: (_: unknown, w: Workload) =>
-          <RatioBar label={`${fmtMb(w.memory_used_mb)} / ${w.memory_gb} GB`} value={w.memory_used_mb} total={w.memory_gb * 1024} /> },
+          <UsageBar text={`${fmtMb(w.memory_used_mb)} / ${w.memory_gb} GB`} value={w.memory_used_mb} total={w.memory_gb * 1024} /> },
         { title: "训练进度", render: (_: unknown, w: Workload) => w.kind === "run" ? progressText(w.latest) : "—" },
         { title: "已运行", width: 120, render: (_: unknown, w: Workload) => {
           if (!w.started_at) return "—";
