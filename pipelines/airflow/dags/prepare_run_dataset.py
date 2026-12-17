@@ -29,6 +29,7 @@ NAMESPACE = os.environ.get("RUN_DATASET_NAMESPACE", "bp-data")
 SRC = base64.b64encode(Path(run_dataset.__file__).read_bytes()).decode()
 # 源码走 base64：命令参数会经过 Jinja 渲染，源码里的花括号不能被当成模板
 BOOT = ["python3", "-c", "import base64,sys;exec(compile(base64.b64decode(sys.argv.pop(1)),'run_dataset.py','exec'))"]
+
 DID = "{{ dag_run.conf['dataset_id'] }}"
 ENV = {"PYTHONUNBUFFERED": "1", "RD_ROOT": "/data/datasets", "RD_MODELS": "/data/models"}
 
@@ -38,7 +39,8 @@ POD = dict(
     cmds=BOOT,
     node_selector={"kubernetes.io/hostname": NODE},
     tolerations=[k8s.V1Toleration(key="node-role.kubernetes.io/control-plane", operator="Exists")],
-    labels={"app": "run-dataset", "biopulse.ai/workload": "data", "biopulse.ai/tenant": "platform"},
+    labels={"app": "run-dataset", "biopulse.ai/workload": "data", "biopulse.ai/tenant": "platform",
+            "biopulse.ai/run-dataset": DID},
     security_context=k8s.V1PodSecurityContext(run_as_non_root=True, run_as_user=10001, run_as_group=10001,
                                               seccomp_profile=k8s.V1SeccompProfile(type="RuntimeDefault")),
     container_security_context=k8s.V1SecurityContext(allow_privilege_escalation=False,
@@ -88,7 +90,7 @@ with DAG(
     plan = PythonOperator(task_id="plan", python_callable=lambda **c: T.call(
         "run_dataset_plan", dataset_id=c["dag_run"].conf["dataset_id"]))
     process = KubernetesPodOperator(
-        task_id="process", name="run-dataset-" + DID, arguments=[SRC, "prepare"],
+        task_id="process", name="run-dataset", arguments=[SRC, "prepare"],     # Pod 名不能用模板，ID 在标签里
         env_vars={**ENV, "RD_CONF": "{{ ti.xcom_pull(task_ids='plan') | tojson }}"},
         container_resources=k8s.V1ResourceRequirements(requests={"cpu": "1", "memory": "2Gi"},
                                                        limits={"cpu": "4", "memory": "12Gi"}),
