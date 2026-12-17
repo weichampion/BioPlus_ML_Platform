@@ -1,0 +1,81 @@
+# 代码运行用的数据集（C-39）：Airflow prepare_run_dataset 在 bp-data 起处理 Pod（固定在 17 号机），
+# 写 17 的 /data/datasets/<id>/；正式运行在 bp-dev 只读挂载其中一个版本（subPath = id）。
+# 17 上需要先有 /data/datasets（属主 10001，0755）。处理 Pod 只拿预签名地址，不持有对象存储密钥。
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n17-run-datasets}
+spec:
+  capacity: {storage: 300Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: bp-data, name: run-datasets}
+  hostPath: {path: /data/datasets, type: Directory}
+  nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llmsever]}]}]}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: run-datasets, namespace: bp-data}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: bp-n17-run-datasets
+  resources: {requests: {storage: 300Gi}}
+---
+# 从服务器已有的目录导入（source=server）：只读
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n17-data-models}
+spec:
+  capacity: {storage: 400Gi}
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: bp-data, name: data-models}
+  hostPath: {path: /data/models, type: Directory}
+  nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llmsever]}]}]}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data-models, namespace: bp-data}
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: bp-n17-data-models
+  resources: {requests: {storage: 400Gi}}
+---
+# 正式运行看到的同一目录：只读（workspace_runtime 里卷名 datasets → PVC workspace-datasets）
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: bp-n17-workspace-datasets}
+spec:
+  capacity: {storage: 300Gi}
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: bp-dev, name: workspace-datasets}
+  hostPath: {path: /data/datasets, type: Directory}
+  nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [llmsever]}]}]}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: workspace-datasets, namespace: bp-dev}
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: bp-n17-workspace-datasets
+  resources: {requests: {storage: 300Gi}}
+---
+# Airflow（KubernetesPodOperator）在 bp-data 起处理 Pod、读日志
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: airflow-pod-launcher, namespace: bp-data}
+rules:
+  - {apiGroups: [""], resources: ["pods", "pods/log", "pods/exec"], verbs: ["create", "get", "list", "watch", "delete", "patch"]}
+  - {apiGroups: [""], resources: ["events"], verbs: ["list", "watch"]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: airflow-pod-launcher, namespace: bp-data}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: airflow-pod-launcher}
+subjects: [{kind: ServiceAccount, name: airflow-worker, namespace: bp-orchestration}]

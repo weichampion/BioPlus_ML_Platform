@@ -33,6 +33,7 @@ from .routers import (
     model_services,
     notebooks,
     review,
+    run_datasets,
     scheduling,
     uploads,
     workspaces,
@@ -134,7 +135,8 @@ def create_app(settings: Settings | None = None, state: AppState | None = None) 
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     for r in (infer.router, jobs.router, uploads.router, review.router, admin.router, datasets.router,
-              scheduling.router, workspaces.router, notebooks.router, code_runs.router, model_services.router):
+              scheduling.router, workspaces.router, notebooks.router, code_runs.router, model_services.router,
+              run_datasets.router):
         app.include_router(r)
     return app
 

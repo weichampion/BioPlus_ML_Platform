@@ -22,6 +22,12 @@ LABEL, RUN_LABEL, START_LABEL = "biopulse.ai/workspace", "biopulse.ai/code-run",
 LAB_PORT = 8889
 SERVICE_START_S = 900                                    # 在线接口从建出 Pod 到就绪最多这么久
 TRAINED = ("runs", "/data/trained", True, "trained")    # 训练产出的模型（C-37），所有开发环境和运行只读可见
+
+
+def shared(run: dict) -> list[tuple]:
+    """运行都能看到的只读目录：模型库，加上提交时选的数据集（C-39，17 号机 /data/datasets/<id>）"""
+    ds = run["code"].get("dataset")
+    return [TRAINED, *([("datasets", ds["dir"], True, ds["id"])] if ds else [])]
 PY, RUNJOB = "/opt/notebook/py", "/opt/notebook/runjob.py"
 # 不依赖镜像内容的 Python（musl 版解释器 + 自带加载器），见 deploy/workspaces/README.md
 BUNDLED_PYTHON = [f"{PY}/lib/ld-musl-x86_64.so.1", "--library-path", f"{PY}/lib", f"{PY}/usr/local/bin/python3.13",
@@ -132,6 +138,8 @@ class WorkspaceRuntime:
             env["MODEL_FILE"] = run["code"].get("model_file") or ""
         if run["code"].get("input"):
             env["INPUT_FILE"] = f"/job/input/{run['code']['input']}"
+        if run["code"].get("dataset"):
+            env["DATASET_DIR"] = run["code"]["dataset"]["dir"]
         workdir = run["code"].get("workdir")
         if workdir:
             return self._image_template(run, env, job, workdir)
@@ -139,7 +147,7 @@ class WorkspaceRuntime:
             homes = [("homes", "/home/dev", True, run["workspace_id"])]
         else:
             homes, env["HOME"] = [], "/tmp"  # noqa: S108
-        return self._pod(run, run["image"], {RUN_LABEL: rid}, env, [*homes, job, TRAINED],
+        return self._pod(run, run["image"], {RUN_LABEL: rid}, env, [*homes, job, *shared(run)],
                          {"name": "run", "workingDir": "/job/work",
                           "command": ["python3", "-u", "/opt/notebook/runjob.py"]})
 
@@ -154,7 +162,7 @@ class WorkspaceRuntime:
         if extra and "MODEL_DIR" in env:                 # 同一约定里，推理节点从这里拿上游的模型
             env["PTP_INPUT_JSON"] = json.dumps({"mode": "infer", "model": env["MODEL_DIR"],
                                                 **({"input": env["INPUT_FILE"]} if "INPUT_FILE" in env else {})})
-        mounts = [job, TRAINED, ("runs", workdir, False, work), *extra]
+        mounts = [job, *shared(run), ("runs", workdir, False, work), *extra]
         tpl = self._pod(run, run["image"], {RUN_LABEL: run["run_id"]}, env, mounts,
                         {"name": "run", "workingDir": workdir, "command": [*BUNDLED_PYTHON, RUNJOB]})
         main = tpl["spec"]["containers"][0]

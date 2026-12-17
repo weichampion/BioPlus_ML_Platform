@@ -212,7 +212,8 @@ export interface Workspace { workspace_id: string; name: string; image_name: str
 export type CodeRunStatus = "queued" | "running" | "succeeded" | "failed" | "canceled";
 export interface CodeRun { run_id: string; name: string; workspace_id: string | null; workspace_name: string | null; package_name: string | null; build: string | null; model_id: string | null; model_name: string | null; model_path: string | null; from_run: string | null; source_dir: string; image: string;
   command: string; smoke_command: string | null; cpu: number; memory_gb: number; gpumem_mb: number; max_hours: number; status: CodeRunStatus; reason: string | null;
-  code: { sha256: string; files: number; bytes: number; skipped: string[]; skipped_links: string[]; build?: { mode: string; dockerfile: string | null }; infer?: string; input?: string }; metrics: Record<string, number> | null;
+  code: { sha256: string; files: number; bytes: number; skipped: string[]; skipped_links: string[]; build?: { mode: string; dockerfile: string | null }; infer?: string; input?: string;
+    dataset?: { id: string; name: string; version: number; dir: string } }; metrics: Record<string, number> | null; dataset_id?: string | null;
   created_by: string; created_at: string; started_at: string | null; finished_at: string | null;
   phase?: string; phase_detail?: string; progress?: RunProgress | null }
 /** 进度：percent 0~100；end_at 为预计结束的秒级时间戳 */
@@ -220,8 +221,15 @@ export interface RunProgress { percent: number; done: number | null; total: numb
 export interface CodeRunDetail extends CodeRun { points: Record<string, number>[]; files: { path: string; size: number; mtime: number }[]; files_total: number; failed_at: string | null; store_ok: boolean;
   found_model: string | null; saved_models: { model_id: string; name: string; version: number }[]; used_model: { name: string; version: number } | null }
 export interface RunPreview { files: number; bytes: number; max_bytes: number; skipped: string[]; skipped_links: string[]; entries: string[]; requirements: boolean;
-  config: { command?: string; smoke?: string; gpumem_gb?: number; cpu?: number; memory_gb?: number; max_hours?: number; infer?: string; model?: { name?: string; path?: string } } }
+  config: { dataset?: string; command?: string; smoke?: string; gpumem_gb?: number; cpu?: number; memory_gb?: number; max_hours?: number; infer?: string; model?: { name?: string; path?: string } } }
 /** 正式运行产出的模型（C-37） */
+/** 代码运行用的数据集（C-39）：上传或从服务器目录导入，经 Airflow 处理后挂载到 /data/datasets/<name> */
+export interface RunDataset { dataset_id: string; name: string; version: number; description: string | null; source: "upload" | "server"; source_path: string | null;
+  options: { dedupe: boolean; val_ratio: number }; status: "uploading" | "processing" | "ready" | "failed"; reason: string | null;
+  stats: Record<string, number | Record<string, number>> | null; created_by: string; created_at: string; started_at: string | null; finished_at: string | null;
+  files: { path: string; size: number }[]; bytes: number; mount: string }
+export interface RunDatasetDetail extends RunDataset { dag_run_id: string | null; part_bytes: number; uploaded?: Record<string, number[]>;
+  manifest: { layout: string; files: { path: string; bytes?: number; rows?: number; count?: number }[]; files_total: number; samples: { path: string; lines: string[] }[]; seconds: number } | null }
 export interface TrainedModel { model_id: string; name: string; version: number; run_id: string; run_name: string; path: string; infer_command: string | null;
   serve: { command: string; port?: number; health?: string } | null;
   info: { source_path: string; files: number; bytes: number; sha256: string; main_file: string | null }; metrics: Record<string, number> | null;

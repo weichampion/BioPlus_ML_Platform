@@ -154,6 +154,43 @@ def update_training_job(training_job_id: str | None, status: str, pg_dsn: str | 
     return res.rowcount == 1
 
 
+def _store():
+    from biopulse_core.config import Settings  # noqa: PLC0415
+    from biopulse_core.storage import make_object_store  # noqa: PLC0415
+
+    return make_object_store(Settings.from_env("airflow"))
+
+
+def run_dataset_plan(dataset_id: str) -> dict:
+    """prepare_run_dataset 第一步（C-39）：分片齐全 → 处理 Pod 的配置"""
+    from biopulse_core import run_datasets as RD  # noqa: PLC0415
+
+    try:
+        return RD.plan(_db(), _store(), dataset_id)
+    except (LookupError, RuntimeError) as exc:
+        RD.fail(_db(), dataset_id, str(exc))
+        raise TaskFailed(str(exc)) from exc
+
+
+def run_dataset_register(dataset_id: str) -> dict:
+    from biopulse_core import run_datasets as RD  # noqa: PLC0415
+
+    return RD.register(_db(), _store(), dataset_id)
+
+
+def run_dataset_failed(dataset_id: str, reason: str) -> bool:
+    from biopulse_core import run_datasets as RD  # noqa: PLC0415
+
+    return RD.fail(_db(), dataset_id, reason)
+
+
+def pod_error(log_text: str) -> str:
+    """从 KubernetesPodOperator 的任务日志里取处理 Pod 最后几行输出，作为失败原因"""
+    lines = [ln.split("[base] ", 1)[1].strip() for ln in log_text.splitlines() if "[base] " in ln]
+    lines = [ln for ln in lines if ln]
+    return "\n".join(lines[-3:]) if lines else ""
+
+
 def parse_xcom(value: Any) -> dict:
     if isinstance(value, dict):
         return value
@@ -186,7 +223,8 @@ def request_release(conf: dict, run_id: str, train_out: dict, export_out: dict, 
 
 def main(argv: list[str]) -> int:
     fn, kwargs = argv[0], json.loads(argv[1]) if len(argv) > 1 else {}
-    if fn not in ("verify_task_dataset", "register_training", "update_training_job"):
+    if fn not in ("verify_task_dataset", "register_training", "update_training_job",
+                  "run_dataset_plan", "run_dataset_register", "run_dataset_failed"):
         raise SystemExit(f"unknown function {fn}")
     try:
         print(json.dumps(globals()[fn](**kwargs), ensure_ascii=False, default=str))

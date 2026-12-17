@@ -137,6 +137,8 @@ export default function RunDetail() {
               { key: "s", label: "代码", children: `${runSource(r)}（${r.code.files} 个文件，${fmtBytes(r.code.bytes)}）` },
               ...(r.used_model ? [{ key: "m", label: "使用模型", children: <Link to="/models?tab=trained">{modelLabel(r.used_model)}</Link> }] : []),
               ...(r.code.input ? [{ key: "n", label: "输入文件", children: r.code.input }] : []),
+              ...(r.code.dataset ? [{ key: "d", label: "数据集", children: <><Link to="/datasets">{`${r.code.dataset.name} v${r.code.dataset.version}`}</Link>
+                <Typography.Text type="secondary">（{r.code.dataset.dir}）</Typography.Text></> }] : []),
               ...(r.from_run ? [{ key: "f", label: "沿用快照", children: <Link to={`/runs/${r.from_run}`}>{r.from_run}</Link> }] : []),
               { key: "h", label: "代码指纹", children: <Typography.Text code copyable={{ text: r.code.sha256 }}>{r.code.sha256.slice(0, 12)}</Typography.Text> },
               { key: "i", label: "镜像", children: r.image.split("/").slice(-2).join("/") },

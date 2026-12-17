@@ -46,6 +46,7 @@ class ObjectStore(Protocol):
     def presign_get(self, bucket: str, key: str, expires: int = 900) -> str: ...
     def uri(self, bucket: str, key: str) -> str: ...
     def list_prefix(self, bucket: str, prefix: str) -> list[str]: ...
+    def delete_prefix(self, bucket: str, prefix: str) -> int: ...
 
 
 def put_content_addressed(store: ObjectStore, bucket: str, data: bytes, ext: str = "",
@@ -166,6 +167,12 @@ class LocalObjectStore:
             return []
         return sorted(str(p.relative_to(base)) for p in root.rglob("*") if p.is_file() and not p.name.endswith(".tmp"))
 
+    def delete_prefix(self, bucket, prefix):
+        keys = self.list_prefix(bucket, prefix)
+        for k in keys:
+            self._path(bucket, k).unlink(missing_ok=True)
+        return len(keys)
+
 
 class S3ObjectStore:  # pragma: no cover - 需要 MinIO
     def __init__(self, endpoint: str, access_key: str, secret_key: str, bucket_prefix: str = "",
@@ -250,6 +257,13 @@ class S3ObjectStore:  # pragma: no cover - 需要 MinIO
         for page in self.client.get_paginator("list_objects_v2").paginate(Bucket=self._b(bucket), Prefix=prefix):
             keys.extend(o["Key"] for o in page.get("Contents", []))
         return sorted(keys)
+
+    def delete_prefix(self, bucket, prefix):
+        keys = self.list_prefix(bucket, prefix)
+        for i in range(0, len(keys), 1000):
+            self.client.delete_objects(Bucket=self._b(bucket), Delete={
+                "Objects": [{"Key": k} for k in keys[i:i + 1000]], "Quiet": True})
+        return len(keys)
 
 
 def make_object_store(settings, public_base_url: str = "http://localhost:8080") -> ObjectStore:

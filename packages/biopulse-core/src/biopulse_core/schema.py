@@ -495,6 +495,7 @@ code_runs = Table(                                        # 正式运行（C-35 
     Column("status", Text, nullable=False),               # queued | running | succeeded | failed | canceled
     Column("reason", Text),
     Column("metrics", JsonType),                          # 每个指标的最后一个值
+    Column("dataset_id", Text),                           # 挂载的数据集版本（C-39）；空 = 不用
     Column("created_by", Text, nullable=False),
     _ts("created_at", default_now=True),
     _ts("started_at"),
@@ -502,6 +503,31 @@ code_runs = Table(                                        # 正式运行（C-35 
     _ts("deleted_at"),
 )
 Index("idx_code_runs_created", code_runs.c.created_at)
+
+# 代码运行用的数据集（C-39）：上传 → Airflow 处理 → 17 号机的 /data/datasets/<id>
+run_datasets = Table(
+    "run_datasets", metadata,
+    Column("dataset_id", Text, primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("tenant", Text, nullable=False),
+    Column("description", Text),
+    Column("source", Text, nullable=False),               # upload | server
+    Column("source_path", Text),                          # server：/data/models 下的相对路径
+    Column("files", JsonType, nullable=False),            # upload：[{path, size, parts}]，提交处理时定下
+    Column("options", JsonType, nullable=False),          # dedupe、val_ratio
+    Column("status", Text, nullable=False),               # uploading | processing | ready | failed | deleting
+    Column("reason", Text),
+    Column("dag_run_id", Text),
+    Column("stats", JsonType),                            # 处理结果统计
+    Column("manifest", JsonType),                         # 文件清单与样例
+    Column("created_by", Text, nullable=False),
+    _ts("created_at", default_now=True),
+    _ts("started_at"),
+    _ts("finished_at"),
+    _ts("deleted_at"),
+    UniqueConstraint("tenant", "name", "version", name="uq_run_datasets_version"),
+)
 
 trained_models = Table(                                   # 正式运行产出的模型（C-37）；文件在 runs/trained/
     "trained_models", metadata,

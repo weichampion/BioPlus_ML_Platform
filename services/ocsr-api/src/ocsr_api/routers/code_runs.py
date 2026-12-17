@@ -33,6 +33,7 @@ from ..auth import Principal, require
 from ..deps import get_state, principal
 from ..state import AppState
 from ..workspace_runtime import StoreRejected, WorkspaceError
+from .run_datasets import resolve as resolve_dataset
 from .workspaces import GPU_MIN_MB, USERS, _audit, _call, _get, _image, _runtime
 
 router = APIRouter(tags=["code-runs"])
@@ -61,6 +62,8 @@ class RunBody(BaseModel):
     model_path: str | None = Field(default=None, max_length=500, description="模型在结果里的文件或目录；不填则自动识别")
     model_id: str | None = Field(default=None, description="使用这个模型：代码从环境变量 MODEL_DIR / MODEL_FILE 读取")
     input_id: str | None = Field(default=None, description="/v1/run-inputs 上传的输入文件，代码从 INPUT_FILE 读取")
+    dataset_id: str | None = Field(default=None, description="挂载这个数据集版本，代码从 DATASET_DIR 读取（C-39）")
+    dataset: str | None = Field(default=None, max_length=80, description="或按名称：名称 / 名称:v3，取已处理好的版本")
 
 
 class SaveModelBody(BaseModel):
@@ -301,6 +304,7 @@ def _submit(st: AppState, p: Principal, body: RunBody) -> str:
            **body.model_dump(include={"cpu", "memory_gb", "gpumem_mb", "max_hours", "model_id", "model_name"}),
            "model_path": (body.model_path or "").strip().strip("/") or None}
     model = _model(st, body.model_id) if body.model_id else None
+    ds = resolve_dataset(st, p, body.dataset_id, body.dataset)       # 先校验，免得留下没用的快照
     with_input = {"input": body.input_id} if body.input_id else {}
     if not body.from_run and bool(body.package_id) == bool(body.workspace_id):
         raise ApiError("validation_failed", "exactly one of workspace_id, package_id, from_run is required")
@@ -323,6 +327,9 @@ def _submit(st: AppState, p: Principal, body: RunBody) -> str:
                    image=_image(st, ws["image_id"])["image"])
         run["code"] = _store(st, "POST", "/runs", json={"run": rid, "ws": ws["workspace_id"], "dir": body.dir,
                                                            **with_input})
+    run["code"].pop("dataset", None)                     # 沿用快照时不继承：以这次选的为准
+    if ds:
+        run["code"]["dataset"], run["dataset_id"] = ds, ds["id"]
     if model:
         d = f"/data/trained/{model['name']}/v{model['version']}"
         run["code"].update(model_dir=d, model_file=f"{d}/{model['info']['main_file']}" if model["info"].get("main_file")

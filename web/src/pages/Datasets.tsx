@@ -1,12 +1,13 @@
 // 数据集（SPEC §4.1 /datasets）：版本列表 + 门禁报告 + 样本 / 血缘。
 // 构建（Spark build_dataset DAG）与训练（train_to_serve DAG）都从「新建任务」提交（C-23）。
-import { Alert, Button, Card, Descriptions, Drawer, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Descriptions, Drawer, Space, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { DatasetRow } from "../api/views";
 import { useAuth } from "../auth";
 import { useTaskLabel } from "../components/UnifiedTasks";
+import { RunDatasetList } from "../components/runDatasets";
 import { PageHeader } from "../components/ui";
 import { useDatasets } from "../hooks";
 import { canTrain } from "../roles";
@@ -61,10 +62,14 @@ export default function Datasets() {
   const list = useDatasets();
   const trainLink = (r: DatasetRow) => `/new?kind=train&task=${encodeURIComponent(r.task_spec.split("@")[0])}&dataset=${encodeURIComponent(r.version)}`;
 
+  const tab = params.get("tab") ?? (open ? "tasks" : "runs");
   return (
     <>
-      <PageHeader title="数据集" subtitle="每个版本不可变：带门禁报告、样本和血缘（被哪些训练 / 发布用过）"
-        extra={ml && <Link to="/new?kind=data"><Button type="primary">构建新版本</Button></Link>} />
+      <PageHeader title="数据集" subtitle="代码运行用的数据集经 Airflow 处理后挂载到运行里；任务数据集每个版本不可变，带门禁报告、样本和血缘"
+        extra={ml && tab === "tasks" && <Link to="/new?kind=data"><Button type="primary">构建新版本</Button></Link>} />
+      <Tabs activeKey={tab} onChange={(k) => { params.set("tab", k); setParams(params, { replace: true }); }} items={[
+        { key: "runs", label: "代码运行数据集", children: <RunDatasetList /> },
+        { key: "tasks", label: "任务数据集（Spark 构建）", children: <>
       <Card styles={{ body: { padding: 0 } }}>
         <Table rowKey="dataset_id" loading={list.isLoading} dataSource={list.data ?? []} scroll={{ x: 820 }}
           onRow={(r) => ({ onClick: () => setOpen(r.version), style: { cursor: "pointer" } })} columns={[
@@ -79,6 +84,8 @@ export default function Datasets() {
               && <Link to={trainLink(r)} onClick={(e) => e.stopPropagation()}>用它训练</Link> },
           ]} />
       </Card>
+        </> },
+      ]} />
       {open && <DatasetDrawer version={open} onClose={() => setOpen(null)} />}
     </>
   );

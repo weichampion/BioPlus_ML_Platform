@@ -8,6 +8,7 @@ import { api, uploadBinary } from "../api/client";
 import type { CodePackage, CodeRun, RunPreview, RunProgress, TrainedModel, WorkspaceImage } from "../api/views";
 import { fmtDuration } from "./TrainingProgress";
 import { JobStatusTag } from "./ui";
+import { datasetLabel, useRunDatasets } from "./runDatasets";
 import { workspaceError } from "./workspaces";
 
 export const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 2 ** 20 ? `${(n / 1024).toFixed(0)} KB` : n < 2 ** 30 ? `${(n / 2 ** 20).toFixed(1)} MB` : `${(n / 2 ** 30).toFixed(2)} GB`);
@@ -42,7 +43,7 @@ export function topMetrics(m: Record<string, number> | null, n = 3): [string, nu
   return Object.entries(m ?? {}).filter(([k]) => isResult(k)).sort((a, b) => rank(a[0]) - rank(b[0])).slice(0, n);
 }
 
-type Values = { model_name?: string; model_path?: string; model_id?: string; name: string; dir: string; command: string; smoke_command?: string; gpu_gb: number; cpu: number; memory_gb: number; max_hours: number };
+type Values = { dataset_id?: string; dataset_hint?: string; model_name?: string; model_path?: string; model_id?: string; name: string; dir: string; command: string; smoke_command?: string; gpu_gb: number; cpu: number; memory_gb: number; max_hours: number };
 /** 代码来自哪里：开发环境的目录，或上传的文件 */
 export const runSource = (r: CodeRun) => (r.package_name ? `本地上传 / ${r.package_name}` : `${r.workspace_name} / ${r.source_dir || "家目录"}`);
 const defaultName = (base: string) => `${base} ${new Date().toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
@@ -62,9 +63,25 @@ export const MODEL_NAME_RULE = { pattern: /^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,59}$/
 /** 命令、模型和资源：两种提交方式共用 */
 function RunFields({ commandOptional }: { commandOptional?: boolean }) {
   const models = useTrainedModels();
+  const datasets = useRunDatasets();
+  const form = Form.useFormInstance<Values>();
+  const hint = Form.useWatch("dataset_hint", form);
+  const ready = (datasets.data?.items ?? []).filter((d) => d.status === "ready");
+  useEffect(() => {                                   // biopulse.yaml 写了 dataset：名称 或 名称:v3
+    if (!hint || form.getFieldValue("dataset_id") || !datasets.data) return;
+    const [name, ver] = hint.split(":");
+    const hit = ready.filter((d) => d.name === name.trim() && (!ver || d.version === Number(ver.trim().replace(/^v/, ""))))
+      .sort((a, b) => b.version - a.version)[0];
+    if (hit) form.setFieldValue("dataset_id", hit.dataset_id);
+  }, [hint, datasets.data, form, ready]);
   const mono = { fontFamily: "monospace" };
   return (
     <>
+      <Form.Item name="dataset_hint" hidden><Input /></Form.Item>
+      <Form.Item name="dataset_id" label="数据集（可选）" extra={<>只读挂载到 <Typography.Text code>/data/datasets/名称</Typography.Text>，代码用环境变量 <Typography.Text code>DATASET_DIR</Typography.Text> 读取；
+        {hint && !ready.some((d) => d.name === hint.split(":")[0].trim()) ? <Typography.Text type="warning">biopulse.yaml 要求的数据集 {hint} 还没有可用版本</Typography.Text> : <Link to="/datasets">管理数据集</Link>}</>}>
+        <Select allowClear showSearch optionFilterProp="label" loading={datasets.isPending} placeholder="不用数据集"
+          options={ready.map((d) => ({ value: d.dataset_id, label: `${datasetLabel(d)}${d.description ? ` · ${d.description}` : ""}` }))} notFoundContent="还没有处理好的数据集" /></Form.Item>
       <Form.Item name="command" label={commandOptional ? "运行命令（可选）" : "运行命令"} extra={commandOptional && "留空就用 Dockerfile 里的启动命令"}
         rules={commandOptional ? [] : [{ required: true, whitespace: true, message: "请填写运行命令" }]}><Input.TextArea autoSize={{ minRows: 1, maxRows: 5 }} style={mono} /></Form.Item>
       <Form.Item name="smoke_command" label="试跑命令（可选）" extra="先用少量数据跑几步；失败就立即停止，不浪费算力"><Input.TextArea autoSize={{ minRows: 1, maxRows: 5 }} style={mono} /></Form.Item>
@@ -85,8 +102,9 @@ function RunFields({ commandOptional }: { commandOptional?: boolean }) {
   );
 }
 const runBody = (v: Values) => ({ name: v.name, command: v.command ?? "", smoke_command: v.smoke_command || null, cpu: v.cpu, memory_gb: v.memory_gb,
-  gpumem_mb: Math.round((v.gpu_gb ?? 0) * 1024), max_hours: v.max_hours, model_name: v.model_name || null, model_path: v.model_path || null, model_id: v.model_id || null });
-const fromConfig = (p: RunPreview, command: string, gpuGb: number, model: string) => { const c = p.config; return { model_name: c.model?.name ?? cleanName(model), model_path: c.model?.path ?? "", command: c.command ?? command, smoke_command: c.smoke ?? "",
+  gpumem_mb: Math.round((v.gpu_gb ?? 0) * 1024), max_hours: v.max_hours, model_name: v.model_name || null, model_path: v.model_path || null, model_id: v.model_id || null,
+  dataset_id: v.dataset_id || null });
+const fromConfig = (p: RunPreview, command: string, gpuGb: number, model: string) => { const c = p.config; return { dataset_hint: c.dataset ?? "", dataset_id: undefined, model_name: c.model?.name ?? cleanName(model), model_path: c.model?.path ?? "", command: c.command ?? command, smoke_command: c.smoke ?? "",
   gpu_gb: c.gpumem_gb ?? gpuGb, cpu: c.cpu ?? 4, memory_gb: c.memory_gb ?? 16, max_hours: c.max_hours ?? 12 }; };
 
 /** source = 开发环境当前文件所在目录；rerun = 用那次运行的快照 */
@@ -110,7 +128,7 @@ export function SubmitRun({ ws, file, rerun, gpuMb, button, before }: {
     if (before && !(await before())) return;
     const d = rerun ? rerun.source_dir : file?.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
     setDir(d); setOpen(true);
-    form.setFieldsValue(rerun ? { name: rerun.name, dir: d, model_name: rerun.model_name ?? "", model_path: rerun.model_path ?? "", model_id: rerun.model_id ?? undefined, command: rerun.command, smoke_command: rerun.smoke_command ?? "", gpu_gb: rerun.gpumem_mb / 1024,
+    form.setFieldsValue(rerun ? { name: rerun.name, dir: d, dataset_id: rerun.dataset_id ?? undefined, model_name: rerun.model_name ?? "", model_path: rerun.model_path ?? "", model_id: rerun.model_id ?? undefined, command: rerun.command, smoke_command: rerun.smoke_command ?? "", gpu_gb: rerun.gpumem_mb / 1024,
       cpu: rerun.cpu, memory_gb: rerun.memory_gb, max_hours: rerun.max_hours }
       : { name: defaultName(d.split("/").pop() || "训练"), dir: d });
   }

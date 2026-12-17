@@ -87,7 +87,7 @@ def number(v, div=1):
 
 
 def config(src):
-    """biopulse.yaml：command / smoke / gpumem_gb / cpu / memory_gb / max_hours / build，都可省略；也认识 ptp.yaml 的写法"""
+    """biopulse.yaml：command / smoke / gpumem_gb / cpu / memory_gb / max_hours / build / dataset，都可省略；也认识 ptp.yaml 的写法"""
     p, out = read_yaml(src, "ptp.yaml"), {}
     if p:
         ep, r = p.get("entrypoint"), p.get("resources") or {}
@@ -97,7 +97,8 @@ def config(src):
         if "gpu" in r: out["gpumem_gb"] = min(12, max(1, number(r.get("gpumem", "8Gi"), 2**30))) if number(r["gpu"]) else 0
         if p.get("build"): out["build"] = p["build"]
     c = read_yaml(src, "biopulse.yaml")
-    return {**out, **{k: c[k] for k in ("command", "smoke", "gpumem_gb", "cpu", "memory_gb", "max_hours", "build") if c.get(k) is not None}, **usage(c)}
+    ds = {"dataset": str(c["dataset"])} if c.get("dataset") else {}           # 数据集名称，或 名称:v3（C-39）
+    return {**out, **{k: c[k] for k in ("command", "smoke", "gpumem_gb", "cpu", "memory_gb", "max_hours", "build") if c.get(k) is not None}, **ds, **usage(c)}
 
 
 def usage(c):
