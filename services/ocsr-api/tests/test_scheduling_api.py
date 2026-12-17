@@ -21,6 +21,10 @@ class FakeClusterSource:
                            "pods_problem": 0, "restarts": 0, "gpu_physical": 0, "gpu_slots": 0,
                            "gpu_requested": 0}}
 
+    def pod_usage(self, label):
+        assert label == "biopulse.ai/code-run"
+        return {"arb-run-live-1-abc": {"value": "run-live", "cpu": 1.1, "memory_mb": 1600.0}}
+
 
 def submit(api, headers, priority="normal", seed=1):
     return api.client.post("/v1/jobs", files={"file": (f"p{seed}.png", png(seed), "image/png")},
@@ -85,3 +89,20 @@ def test_admin_resources(api):
     assert r["scheduler"]["queued"] == 1 and r["scheduler"]["capacity"] >= 1
     assert set(r["inference"]["limits"]) == {"interactive", "batch"} and r["preemptions"]["pending"] == 0
     assert r["cluster"]["nodes"][0]["name"] == "node-a" and r["cluster"]["pods"]["running"] == 1
+
+
+def test_admin_resources_lists_running_code_runs(api):
+    """管理员资源页能看到正在跑的代码运行：申请了多少、实际用了多少（存储服务不通时只是没有指标）"""
+    from biopulse_core.schema import code_runs
+
+    api.state.cluster_sources = [FakeClusterSource()]
+    with api.state.engine.begin() as conn:
+        for rid, status in (("run-live", "running"), ("run-done", "succeeded")):
+            conn.execute(code_runs.insert().values(
+                run_id=rid, name=f"训练 {rid}", tenant="acme", source_dir="/x", image="img", command="python t.py",
+                cpu=4, memory_gb=16, gpumem_mb=12288, max_hours=16, code={}, status=status, created_by="u1"))
+    r = api.client.get("/v1/admin/resources", headers=api.token(roles=["admin"])).json()
+    [w] = r["workloads"]
+    assert (w["kind"], w["id"], w["name"], w["created_by"]) == ("run", "run-live", "训练 run-live", "u1")
+    assert (w["gpumem_mb"], w["cpu"], w["memory_gb"]) == (12288, 4, 16)
+    assert (w["cpu_used"], w["memory_used_mb"]) == (1.1, 1600) and w["pods"][0]["pod"] == "arb-run-live-1-abc"

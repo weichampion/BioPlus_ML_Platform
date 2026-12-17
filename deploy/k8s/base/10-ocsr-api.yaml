@@ -81,6 +81,7 @@ spec:
             - {name: K8S_CLUSTER_SOURCE, value: "1"}      # 管理员资源页：真实 K8s 总览
             - {name: JOB_MAX_RUNNING, value: "8"}                 # 调度：全局批处理槽位（与 worker 一致）
             - {name: GPU_K8S_SOURCE, value: "1"}                  # 资源视图：读 K8s/HAMi 分配
+            - {name: GPU_HAMI_SOURCE, value: "1"}                 # 资源视图：读 HAMi 监控的实际使用
             - {name: PROM_URL, value: "http://kube-prometheus-stack-prometheus.bp-observability:9090"}   # DCGM
           resources:
             requests: {cpu: "1", memory: 1Gi}

@@ -67,7 +67,14 @@ export interface GpuDevice { node: string; index: string; model: string; uuid: s
 export interface GpuNode { node: string; model: string; gpus: number; allocatable_gpus: number; role: string; allocated: Record<string, number> }
 export interface GpuAllocation { node: string; namespace: string; pod: string; phase: string; priority_class: string;
   tenant: string; workload: string; gpu: number; gpumem_mb: number | null; gpumem_pct: number | null; gpucores: number | null;
-  exclusive: boolean; devices: string[] }
+  exclusive: boolean; devices: string[];
+  mem_used_mb?: number | null; util_pct?: number | null;   // HAMi 监控的实际使用
+  code_run?: string; app?: string }
+/** 正在运行的代码运行 / 在线接口（管理员资源页） */
+export interface Workload { kind: "run" | "service"; id: string; name: string; created_by: string; status: string; phase: string | null;
+  started_at: string | null; cpu: number; memory_gb: number; gpumem_mb: number; max_hours: number | null;
+  latest: Record<string, number>; pods: { pod: string; cpu: number; memory_mb: number }[];
+  cpu_used: number | null; memory_used_mb: number | null }
 export interface Lease { gpu_id: string; tenant: string; job_id: string; priority: number; state: string; preemptible: boolean;
   heartbeat_at: string; acquired_at: string; preempted_by: string | null;
   waiters: { job_id: string; tenant: string; priority: number; enqueued_at: string }[] }
@@ -117,6 +124,7 @@ export interface Cluster {
 export interface Resources {
   as_of: string;
   gpu: { devices: GpuDevice[]; nodes: GpuNode[]; allocations: GpuAllocation[]; sources: string[]; errors: { source: string; error: string }[] };
+  workloads?: Workload[];
   cluster: Cluster;
   leases: Lease[]; scheduler: SchedulerSnapshot & { aging_s?: number; aged_boosted?: number };
   jobs_24h: { finished: number; by_status: Record<string, number>; wait_p50_s: number | null; wait_p95_s: number | null };

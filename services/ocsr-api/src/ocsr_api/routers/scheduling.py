@@ -35,6 +35,7 @@ from ..auth import Principal, require
 from ..deps import get_state, principal
 from ..slo import collect_slo
 from ..state import AppState
+from .code_runs import active_workloads
 
 router = APIRouter(tags=["scheduling"])
 APPROVERS = ("admin", "sre")
@@ -211,6 +212,23 @@ def _cluster(st: AppState, ttl_s: float = 10.0) -> dict:
     return data
 
 
+def _workloads(st: AppState) -> list[dict]:
+    """正在运行的代码运行 / 在线接口 + 各自 Pod 实际用的 CPU、内存（GPU 的实际使用在 gpu.allocations 里）"""
+    items = active_workloads(st)
+    usage: dict[str, list] = {}
+    for src in st.cluster_sources:
+        if hasattr(src, "pod_usage"):
+            for pod, u in src.pod_usage("biopulse.ai/code-run").items():
+                usage.setdefault(u.pop("value"), []).append({"pod": pod, **u})
+    for w in items:
+        pods = usage.get(w["id"], [])
+        w["pods"] = pods
+        w["cpu_used"] = round(sum(u["cpu"] for u in pods), 2) if pods else None
+        w["memory_used_mb"] = round(sum(u["memory_mb"] for u in pods)) if pods else None
+        w["started_at"] = _iso(w["started_at"])
+    return items
+
+
 @router.get("/v1/admin/resources")
 def resources(p: Principal = Depends(principal), st: AppState = Depends(get_state)):
     require(p, *APPROVERS)
@@ -231,6 +249,7 @@ def resources(p: Principal = Depends(principal), st: AppState = Depends(get_stat
     return {
         "as_of": utcnow().isoformat(),
         "gpu": _gpus(st),
+        "workloads": _workloads(st),
         "cluster": _cluster(st),
         "leases": leases,
         "scheduler": st.scheduler.snapshot(),

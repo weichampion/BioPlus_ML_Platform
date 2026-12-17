@@ -4,6 +4,7 @@
 - PrometheusGpuSource：DCGM exporter 指标 → 每张卡的利用率 / 显存 / 温度 / 功耗（实际使用）；
 - NvmlGpuSource：本机及可选 SSH 节点 `nvidia-smi` 实时采样（无 DCGM 时直接读取真实 GPU 状态）；
 - KubernetesGpuSource：节点 allocatable + 各 Pod 的 GPU 申请（含 HAMi 的 gpumem / gpucores 切片）→ 谁占着卡（分配）；
+- HamiMonitorSource：HAMi vgpu-monitor 指标 → 每张卡和每个 Pod 实际用了多少显存、利用率多少（没有 DCGM 时的实际使用）；
 - StaticGpuSource：环境变量 GPU_INVENTORY（JSON）兜底，开发环境用；
 - KubernetesClusterSource：K8s 节点、命名空间、Pod、Quota、metrics-server、Volcano 队列与集群服务发现。
 """
@@ -14,6 +15,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import socket
 import subprocess
 from collections import defaultdict
@@ -67,6 +69,10 @@ class GpuAllocation:
     gpucores: float | None = None
     exclusive: bool = False
     devices: list[str] = field(default_factory=list)
+    mem_used_mb: float | None = None      # 实际使用（HAMi 监控），没有数据源时为空
+    util_pct: float | None = None
+    code_run: str = ""                    # 平台的代码运行 / 在线接口（C-35 / C-38）用同一个标签
+    app: str = ""
 
 
 class GpuSource(Protocol):
@@ -194,7 +200,8 @@ class KubernetesGpuSource:
                 gpumem_mb=req.get("nvidia.com/gpumem"), gpumem_pct=req.get("nvidia.com/gpumem-percentage"),
                 gpucores=req.get("nvidia.com/gpucores"),
                 exclusive=req.get("nvidia.com/gpucores") == 100 or req.get("nvidia.com/gpumem-percentage") == 100,
-                devices=next((parse_hami_devices(ann[k]) for k in HAMI_ALLOC_ANNOTATIONS if ann.get(k)), []))
+                devices=next((parse_hami_devices(ann[k]) for k in HAMI_ALLOC_ANNOTATIONS if ann.get(k)), []),
+                code_run=labels.get("biopulse.ai/code-run", ""), app=labels.get("app", ""))
             allocations.append(a)
             if node in nodes:
                 for r, v in req.items():
@@ -282,17 +289,109 @@ class StaticGpuSource:
         return {"devices": [asdict(GpuDevice(**{**d, "source": self.name})) for d in self.inventory]}
 
 
+# ----------------------------------------------------------------------------- HAMi vgpu-monitor
+_PROM_LINE = re.compile(r'^([a-zA-Z_:][\w:]*)\{(.*)\}\s+(\S+)')
+_PROM_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
+
+
+def parse_prom_text(text: str) -> list[tuple[str, dict, float]]:
+    """Prometheus 文本格式 → [(指标名, 标签, 值)]；只取带标签的行，解析不了的跳过。"""
+    out = []
+    for line in text.splitlines():
+        m = _PROM_LINE.match(line)
+        if not m:
+            continue
+        try:
+            value = float(m[3])
+        except ValueError:
+            continue
+        out.append((m[1], dict(_PROM_LABEL.findall(m[2])), value))
+    return out
+
+
+class HamiMonitorSource:
+    """逐个节点读 HAMi device-plugin 自带的 vgpu-monitor（:9394/metrics）。
+
+    NodePort 服务会随机转到某个节点，所以直接按 Pod IP 访问每个节点上的监控容器。
+    给出：每张卡的实际显存 / 利用率（devices），每个 Pod 的实际显存 / 利用率（usage，按 namespace/pod）。
+    """
+
+    name = "hami"
+    SELECTOR = "app.kubernetes.io/component=hami-device-plugin"
+
+    def __init__(self, core_api=None, client: httpx.Client | None = None, port: int | None = None) -> None:
+        if core_api is None:  # pragma: no cover - 需要集群
+            from kubernetes import client as k8s  # noqa: PLC0415
+            from kubernetes import config
+
+            try:
+                config.load_incluster_config()
+            except config.ConfigException:
+                config.load_kube_config()
+            core_api = k8s.CoreV1Api()
+        self.api = core_api
+        self.client = client or httpx.Client(timeout=3)
+        self.port = port or int(os.environ.get("HAMI_MONITOR_PORT", "9394"))
+
+    def collect(self) -> dict:
+        totals: dict[str, float | None] = {}
+        for n in self.api.list_node().items:
+            totals[n.metadata.name] = _hami_node_gpus(n.metadata.annotations or {})[3]
+        devices: dict[tuple, GpuDevice] = {}
+        usage: dict[str, dict] = {}
+        errors = []
+        pods = self.api.list_namespaced_pod("kube-system", label_selector=self.SELECTOR).items
+        for p in pods:
+            node, ip = p.spec.node_name or "?", p.status.pod_ip
+            if not ip or p.status.phase != "Running":
+                continue
+            try:
+                r = self.client.get(f"http://{ip}:{self.port}/metrics")
+                r.raise_for_status()
+            except httpx.HTTPError as exc:
+                errors.append(f"{node}: {exc.__class__.__name__}")
+                continue
+            for metric, lb, v in parse_prom_text(r.text):
+                if metric in ("hami_host_gpu_memory_used_bytes", "hami_host_gpu_utilization_ratio"):
+                    key = (lb.get("node") or node, lb.get("device_index", "0"))
+                    dev = devices.setdefault(key, GpuDevice(
+                        node=key[0], index=key[1], model=lb.get("device_type", "").removeprefix("NVIDIA-"),
+                        uuid=lb.get("device_uuid", ""), mem_total_mb=totals.get(key[0]), source=self.name))
+                    if metric.endswith("memory_used_bytes"):
+                        dev.mem_used_mb = round(v / 2**20, 1)
+                    else:
+                        dev.util_pct = v
+                elif metric in ("hami_vgpu_memory_used_bytes", "hami_vgpu_memory_limit_bytes",
+                                "hami_container_device_utilization_ratio") and lb.get("pod"):
+                    u = usage.setdefault(f"{lb.get('namespace', '')}/{lb['pod']}", {})
+                    if metric == "hami_container_device_utilization_ratio":
+                        u["util_pct"] = max(v, u.get("util_pct") or 0)
+                    else:                                 # 一个 Pod 多个容器时相加
+                        k = "mem_used_mb" if metric == "hami_vgpu_memory_used_bytes" else "mem_limit_mb"
+                        u[k] = round((u.get(k) or 0) + v / 2**20, 1)
+        if errors and not devices:
+            raise RuntimeError("读不到 HAMi 监控：" + "; ".join(errors))
+        ordered = sorted(devices.values(), key=lambda d: (d.node, d.index))
+        return {"devices": [asdict(d) for d in ordered], "usage": usage}
+
+
 def collect(sources: list[GpuSource]) -> dict:
     out: dict = {"devices": [], "nodes": [], "allocations": [], "sources": [], "errors": []}
+    usage: dict[str, dict] = {}
     for s in sources:
         try:
             part = s.collect()
             for k in ("devices", "nodes", "allocations"):
                 out[k].extend(part.get(k, []))
+            usage.update(part.get("usage", {}))
             out["sources"].append(s.name)
         except Exception as exc:  # noqa: BLE001 - 数据源故障降级展示
             log.warning("gpu source %s failed", s.name, exc_info=True)
             out["errors"].append({"source": s.name, "error": f"{exc.__class__.__name__}: {str(exc)[:200]}"})
+    for a in out["allocations"]:                      # 把实际使用并到分配上：谁申请了多少、实际用了多少
+        u = usage.get(f"{a['namespace']}/{a['pod']}")
+        if u:
+            a["mem_used_mb"], a["util_pct"] = u.get("mem_used_mb"), u.get("util_pct")
     return out
 
 
@@ -401,6 +500,25 @@ class KubernetesClusterSource:
             self._core = client.CoreV1Api()
             self._custom = client.CustomObjectsApi()
         return self._core, self._custom
+
+    def pod_usage(self, label: str) -> dict[str, dict]:
+        """带 label 标签的 Pod 实际用了多少 CPU / 内存（metrics-server）→ {Pod 名: {value: 标签值, cpu, memory_mb}}；
+        读不到就返回空，不影响主视图。"""
+        _, custom = self._clients()
+        if custom is None:
+            return {}
+        try:
+            data = custom.list_cluster_custom_object("metrics.k8s.io", "v1beta1", "pods", label_selector=label)
+        except Exception:  # noqa: BLE001
+            log.warning("pod metrics unavailable", exc_info=True)
+            return {}
+        out = {}
+        for item in data.get("items", []):
+            cs = item.get("containers", [])
+            out[item["metadata"]["name"]] = {"value": (item["metadata"].get("labels") or {}).get(label, ""),
+                                             "cpu": round(sum(_qty(c["usage"].get("cpu")) for c in cs), 3),
+                                             "memory_mb": round(sum(_qty(c["usage"].get("memory")) for c in cs), 1)}
+        return out
 
     def _metrics(self) -> dict:
         _, custom = self._clients()
@@ -699,7 +817,8 @@ def collect_cluster(sources: list) -> dict:
 
 
 def sources_from_env() -> list[GpuSource]:
-    """PROM_URL → DCGM；GPU_NVML_SOURCE=1 → nvidia-smi；GPU_K8S_SOURCE=1 → K8s/HAMi；GPU_INVENTORY → 静态。"""
+    """PROM_URL → DCGM；GPU_NVML_SOURCE=1 → nvidia-smi；GPU_K8S_SOURCE=1 → K8s/HAMi 分配；
+    GPU_HAMI_SOURCE=1 → HAMi 监控的实际使用；GPU_INVENTORY → 静态。"""
     out: list[GpuSource] = []
     if os.environ.get("PROM_URL"):
         out.append(PrometheusGpuSource(os.environ["PROM_URL"]))
@@ -710,6 +829,11 @@ def sources_from_env() -> list[GpuSource]:
             out.append(KubernetesGpuSource())
         except Exception:  # noqa: BLE001  pragma: no cover
             log.warning("kubernetes gpu source unavailable", exc_info=True)
+    if os.environ.get("GPU_HAMI_SOURCE") == "1":
+        try:
+            out.append(HamiMonitorSource())
+        except Exception:  # noqa: BLE001  pragma: no cover
+            log.warning("hami monitor source unavailable", exc_info=True)
     if os.environ.get("GPU_INVENTORY"):
         out.append(StaticGpuSource(json.loads(os.environ["GPU_INVENTORY"])))
     return out

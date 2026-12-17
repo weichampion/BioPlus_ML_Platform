@@ -36,6 +36,9 @@ spec:
       ports: [{port: 8090}]
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: bp-observability}}}]
       ports: [{port: 9090}]                                    # 资源视图：Prometheus / DCGM（C-22）
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}},
+           podSelector: {matchLabels: {app.kubernetes.io/component: hami-device-plugin}}}]
+      ports: [{port: 9394}]                                    # 资源视图：HAMi 监控（每卡 / 每 Pod 实际显存）
     - ports: [{port: 443}, {port: 6443}]                       # 资源视图：kube-apiserver 只读 nodes/pods
 ---
 apiVersion: networking.k8s.io/v1

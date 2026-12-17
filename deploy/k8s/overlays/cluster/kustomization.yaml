@@ -76,6 +76,7 @@ patches:
                   - {name: JOB_AGING_SECONDS, value: "300"}
                   - {name: K8S_CLUSTER_SOURCE, value: "1"}
                   - {name: GPU_K8S_SOURCE, value: "1"}
+                  - {name: GPU_HAMI_SOURCE, value: "1"}
                   - {name: PROM_URL, value: "http://192.168.1.13:9090"}
                 volumeMounts:
                   - {name: model-registry, mountPath: /models, readOnly: true}

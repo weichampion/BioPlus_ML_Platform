@@ -572,3 +572,32 @@ def download_model(model_id: str, exp: int, sig: str, st: AppState = Depends(get
     one = m["info"]["main_file"] if m["info"]["files"] == 1 else None
     ext = f"{m['name']}-v{m['version']}" + (("." + one.rsplit(".", 1)[-1]) if one else ".tar")
     return _stream(st, "/models", {"name": m["name"], "version": m["version"]}, ext)
+
+
+def active_workloads(st: AppState) -> list[dict]:
+    """管理员资源页：正在运行的代码运行和在线接口，带最新的训练指标（Pod 标签 biopulse.ai/code-run = 这里的 id）。"""
+    with st.engine.connect() as conn:
+        runs = [dict(r) for r in conn.execute(select(code_runs).where(
+            code_runs.c.status.in_(ACTIVE), code_runs.c.deleted_at.is_(None))
+            .order_by(code_runs.c.created_at)).mappings()]
+        svcs = [dict(r) for r in conn.execute(select(model_services).where(
+            model_services.c.deleted_at.is_(None), model_services.c.started_at.isnot(None))).mappings()]
+    out = []
+    for run in runs:
+        detail = None
+        with contextlib.suppress(Exception):          # 存储服务读不到时只少了指标
+            run, detail = _sync(st, run)
+        latest: dict = {}
+        for pt in (detail or {}).get("metrics", [])[-50:]:   # 训练损失和验证损失常在不同行，合并最近的
+            latest.update({k: v for k, v in pt.items() if k != "t"})
+        out.append({"kind": "run", "id": run["run_id"], "name": run["name"], "created_by": run["created_by"],
+                    "status": run["status"], "phase": run.get("phase"), "started_at": run["started_at"],
+                    "cpu": run["cpu"], "memory_gb": run["memory_gb"], "gpumem_mb": run["gpumem_mb"],
+                    "max_hours": run["max_hours"], "latest": latest})
+    for s in svcs:
+        out.append({"kind": "service", "id": s["service_id"], "name": s["name"], "created_by": s["created_by"],
+                    "status": s["status"], "phase": "ready" if s["ready_at"] else "starting",
+                    "started_at": s["started_at"],
+                    "cpu": s["cpu"], "memory_gb": s["memory_gb"], "gpumem_mb": s["gpumem_mb"], "max_hours": None,
+                    "latest": {}})
+    return out
