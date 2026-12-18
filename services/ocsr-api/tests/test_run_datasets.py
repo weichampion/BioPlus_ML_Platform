@@ -154,3 +154,26 @@ def test_run_pod_mounts_dataset():
     assert v["persistentVolumeClaim"] == {"claimName": "workspace-datasets", "readOnly": True}
     run["code"] = {}
     assert "datasets" not in str(rt.run_template(run)["spec"]["volumes"])
+
+
+def test_huggingface_source(ds):
+    api, fake, tmp = ds
+    h = api.token()
+    for bad in ("https://huggingface.co/bert-base-chinese", "imdb", "org/ds/x"):
+        r = api.client.post("/v1/run-datasets", headers=h, json={"name": "hf", "source": "hf", "source_path": bad})
+        assert r.status_code == 422, bad
+    r = api.client.post("/v1/run-datasets", headers=h, json={
+        "name": "hf", "source": "hf", "options": {"to_jsonl": True},
+        "source_path": "https://hf-mirror.com/datasets/org/ds/tree/v1.0/data/zh"})
+    assert r.status_code == 201, r.text
+    d = r.json()
+    assert d["status"] == "processing" and d["source_path"] == "org/ds"
+    assert d["options"]["revision"] == "v1.0" and d["options"]["include"] == ["data/zh"] and d["options"]["to_jsonl"]
+    assert ("prepare_run_dataset", d["dataset_id"]) in fake.runs
+    conf = RD.plan(api.state.engine, api.state.store, d["dataset_id"])
+    assert conf["hf"] == {"repo": "org/ds", "revision": "v1.0", "include": ["data/zh"]} and "files" not in conf
+    r = api.client.post("/v1/run-datasets", headers=h, json={"name": "hf", "source": "hf", "source_path": "org/ds",
+                                                              "options": {"include": ["../x"]}})
+    assert r.status_code == 422
+    r = api.client.post("/v1/run-datasets", headers=h, json={"name": "hf", "source": "hf", "source_path": "org/ds"})
+    assert r.json()["version"] == 2 and r.json()["options"].get("revision") is None

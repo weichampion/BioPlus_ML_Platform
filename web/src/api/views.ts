@@ -224,8 +224,8 @@ export interface RunPreview { files: number; bytes: number; max_bytes: number; s
   config: { dataset?: string; command?: string; smoke?: string; gpumem_gb?: number; cpu?: number; memory_gb?: number; max_hours?: number; infer?: string; model?: { name?: string; path?: string } } }
 /** 正式运行产出的模型（C-37） */
 /** 代码运行用的数据集（C-39）：上传或从服务器目录导入，经 Airflow 处理后挂载到 /data/datasets/<name> */
-export interface RunDataset { dataset_id: string; name: string; version: number; description: string | null; source: "upload" | "server"; source_path: string | null;
-  options: { dedupe: boolean; val_ratio: number }; status: "uploading" | "processing" | "ready" | "failed"; reason: string | null;
+export interface RunDataset { dataset_id: string; name: string; version: number; description: string | null; source: "upload" | "server" | "hf"; source_path: string | null;
+  options: { dedupe: boolean; val_ratio: number; to_jsonl?: boolean; revision?: string; include?: string[] }; status: "uploading" | "processing" | "ready" | "failed"; reason: string | null;
   stats: Record<string, number | Record<string, number>> | null; created_by: string; created_at: string; started_at: string | null; finished_at: string | null;
   files: { path: string; size: number }[]; bytes: number; mount: string }
 export interface RunDatasetDetail extends RunDataset { dag_run_id: string | null; part_bytes: number; uploaded?: Record<string, number[]>;

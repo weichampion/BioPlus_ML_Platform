@@ -1,6 +1,6 @@
 """代码运行用的数据集（SPEC §17.7 C-39）。
 
-大数据集不走代码包：页面分片上传原始文件（或指定 17 号机 /data/models 下已有的目录），
+大数据集不走代码包：页面分片上传原始文件（或指定 17 号机 /data/models 下已有的目录、HuggingFace 数据集），
 由 Airflow `prepare_run_dataset` 在 17 号机上下载、解压、清洗、去重、切分，写到 /data/datasets/<id>/；
 提交运行时选一个数据集版本，只读挂载到 /data/datasets/<名称>，代码从环境变量 DATASET_DIR 读取。
 API 只发起和查询，不在请求里等处理（SPEC §2.1）。
@@ -13,6 +13,7 @@ import logging
 import math
 import re
 import secrets
+import urllib.parse
 
 from biopulse_core import run_datasets as RD
 from biopulse_core.audit import write_audit
@@ -35,6 +36,8 @@ DAG, DELETE_DAG = "prepare_run_dataset", "delete_run_dataset"
 NAME = r"^[A-Za-z0-9][\w.-]{0,59}$"                     # 也是挂载目录名 /data/datasets/<name>
 MAX_FILES, MAX_TOTAL = 1000, 2 * 2**40
 RUN_ACTIVE = ("queued", "running")
+HF_REPO = r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*"
+HF_URL = re.compile(rf"^https?://[^/]+/datasets/({HF_REPO})(?:/(?:tree|blob|resolve)/([^/?#]+)(?:/([^?#]*))?)?/?(?:[?#].*)?$")
 
 
 class FileSpec(BaseModel):
@@ -45,14 +48,19 @@ class FileSpec(BaseModel):
 class Options(BaseModel):
     dedupe: bool = True
     val_ratio: float = Field(default=0.0, ge=0, le=0.5, description="切出验证集的比例；0 = 不切分")
+    to_jsonl: bool = Field(default=False, description="parquet 转成 jsonl（再清洗、去重、切分）")
+    revision: str | None = Field(default=None, pattern=r"^[\w.\-/]{1,100}$", description="hf：分支 / 标签 / 提交")
+    include: list[str] = Field(default_factory=list, max_length=50,
+                               description="hf：只下载这些目录 / 文件 / 通配符（如 data/train-*.parquet）")
 
 
 class DatasetBody(BaseModel):
     name: str = Field(pattern=NAME, description="同名再建一次就是新版本")
     description: str | None = Field(default=None, max_length=500)
-    source: str = Field(default="upload", pattern="^(upload|server)$")
+    source: str = Field(default="upload", pattern="^(upload|server|hf)$")
     source_path: str | None = Field(default=None, max_length=500,
-                                    description="server：17 号机 /data/models 下的相对路径")
+                                    description="server：17 号机 /data/models 下的相对路径；"
+                                                "hf：组织/名称 或 数据集网址")
     files: list[FileSpec] = Field(default_factory=list, max_length=MAX_FILES, description="upload：要上传的文件")
     options: Options = Field(default_factory=Options)
 
@@ -63,6 +71,22 @@ def _rel(path: str) -> str:
     if not p or any(x in ("", ".", "..") for x in parts) or re.search(r"[\x00-\x1f]", p):
         raise ApiError("validation_failed", f"invalid path {path!r}", details={"reason": f"文件路径不合法：{path}"})
     return p
+
+
+def parse_hf(src: str, options: Options) -> str:
+    """组织/名称，或 https://huggingface.co/datasets/组织/名称[/tree/分支[/子目录]]（镜像网址也行）"""
+    s = src.strip()
+    if m := HF_URL.match(s):
+        if m[2] and not options.revision:
+            options.revision = urllib.parse.unquote(m[2])
+        if m[3] and m[3].strip("/") and not options.include:
+            options.include = [urllib.parse.unquote(m[3].strip("/"))]
+        return m[1]
+    if re.fullmatch(HF_REPO, s):
+        return s
+    why = ("这是模型的网址，要填数据集（网址里有 /datasets/）" if s.startswith("http") and "/datasets/" not in s
+           else "填 组织/名称（如 stanfordnlp/imdb）或数据集网址")
+    raise ApiError("validation_failed", "invalid huggingface dataset", details={"reason": why})
 
 
 def _parts(size: int) -> int:
@@ -128,7 +152,16 @@ def list_datasets(p: Principal = Depends(principal), st: AppState = Depends(get_
 @router.post("/v1/run-datasets", status_code=201)
 def create_dataset(body: DatasetBody, p: Principal = Depends(principal), st: AppState = Depends(get_state)):
     require(p, *USERS)
-    if body.source == "server":
+    for pat in body.options.include:
+        if not pat.strip() or len(pat) > 300 or ".." in pat.split("/"):
+            raise ApiError("validation_failed", "invalid include", details={"reason": f"筛选条件不合法：{pat}"})
+    if body.source == "hf":
+        if not body.source_path:
+            raise ApiError("validation_failed", "source_path is required",
+                           details={"reason": "请填写 HuggingFace 数据集名称或网址"})
+        source_path, files = parse_hf(body.source_path, body.options), []
+        _airflow(st)
+    elif body.source == "server":
         if not body.source_path:
             raise ApiError("validation_failed", "source_path is required", details={"reason": "请填写服务器上的路径"})
         source_path, files = _rel(body.source_path.removeprefix("/data/models/")), []
@@ -154,7 +187,7 @@ def create_dataset(body: DatasetBody, p: Principal = Depends(principal), st: App
                     conn.execute(insert(run_datasets).values(
                         dataset_id=did, name=body.name, version=ver, tenant=p.tenant, description=body.description,
                         source=body.source, source_path=source_path, files=files,
-                        options=body.options.model_dump(), status="uploading", created_by=p.sub))
+                        options=body.options.model_dump(exclude_none=True), status="uploading", created_by=p.sub))
             except Exception as exc:                     # noqa: BLE001 - 唯一约束冲突
                 log.info("dataset version clash %s v%s: %s", body.name, ver, exc.__class__.__name__)
                 continue
@@ -163,7 +196,7 @@ def create_dataset(body: DatasetBody, p: Principal = Depends(principal), st: App
             break
     else:
         raise ApiError("conflict", "version clash, retry")
-    if body.source == "server":
+    if body.source != "upload":
         _trigger(st, _row(st, did))
     return _out(_row(st, did), st, detail=True)
 

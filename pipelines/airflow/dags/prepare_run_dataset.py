@@ -5,7 +5,11 @@ plan（校验分片、生成预签名地址）→ process（17 号机上的处�
 - 触发：ocsr-api `POST /v1/run-datasets/{id}/process`，dag_run_id = dataset_id（幂等）；
 - 处理 Pod 在 bp-data，固定在 17 号机（训练 Pod 也在那里，数据不用再搬），只读挂载 /data/models、读写 /data/datasets；
 - 处理脚本是 biopulse_pipelines.run_dataset，只用标准库，以源码传给 Pod，镜像不需要装平台代码；
-- Pod 拿到的是预签名地址，不持有对象存储密钥。
+- Pod 拿到的是预签名地址，不持有对象存储密钥；
+- HuggingFace 来源由处理 Pod 直接下载：默认走 hf-mirror.com（RUN_DATASET_HF_ENDPOINT），可选代理
+  RUN_DATASET_HF_PROXY；需要授权的数据集，把令牌存到 bp-data 的 Secret hf-token（键 HF_TOKEN）。
+  集群 DNS（CoreDNS）解析外网域名时有时失败，处理 Pod 在集群 DNS 之后加一个备用 DNS（RUN_DATASET_DNS_FALLBACK）：
+  集群内名字（minio.bp-data）照常解析，外网域名失败时换备用的。
 """
 
 from __future__ import annotations
@@ -32,6 +36,14 @@ BOOT = ["python3", "-c", "import base64,sys;exec(compile(base64.b64decode(sys.ar
 
 DID = "{{ dag_run.conf['dataset_id'] }}"
 ENV = {"PYTHONUNBUFFERED": "1", "RD_ROOT": "/data/datasets", "RD_MODELS": "/data/models"}
+HF_ENV = {"HF_ENDPOINT": os.environ.get("RUN_DATASET_HF_ENDPOINT", "https://hf-mirror.com")}
+DNS = k8s.V1PodDNSConfig(
+    nameservers=[os.environ.get("RUN_DATASET_CLUSTER_DNS", "10.96.0.10"),
+                 os.environ.get("RUN_DATASET_DNS_FALLBACK", "192.168.1.1")],
+    searches=[f"{NAMESPACE}.svc.cluster.local", "svc.cluster.local", "cluster.local"],
+    options=[k8s.V1PodDNSConfigOption(name="ndots", value="5")])
+if proxy := os.environ.get("RUN_DATASET_HF_PROXY"):
+    HF_ENV |= {"HTTPS_PROXY": proxy, "HTTP_PROXY": proxy, "https_proxy": proxy, "http_proxy": proxy}
 
 POD = dict(
     namespace=NAMESPACE,
@@ -91,7 +103,9 @@ with DAG(
         "run_dataset_plan", dataset_id=c["dag_run"].conf["dataset_id"]))
     process = KubernetesPodOperator(
         task_id="process", name="run-dataset", arguments=[SRC, "prepare"],     # Pod 名不能用模板，ID 在标签里
-        env_vars={**ENV, "RD_CONF": "{{ ti.xcom_pull(task_ids='plan') | tojson }}"},
+        env_vars={**ENV, **HF_ENV, "RD_CONF": "{{ ti.xcom_pull(task_ids='plan') | tojson }}"},
+        env_from=[k8s.V1EnvFromSource(secret_ref=k8s.V1SecretEnvSource(name="hf-token", optional=True))],
+        dnspolicy="None", dns_config=DNS,                                     # 下载 HuggingFace 要解析外网域名
         container_resources=k8s.V1ResourceRequirements(requests={"cpu": "1", "memory": "2Gi"},
                                                        limits={"cpu": "4", "memory": "12Gi"}),
         execution_timeout=timedelta(hours=24), **POD)

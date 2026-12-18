@@ -1,6 +1,7 @@
 """代码运行用的数据集（C-39）：API 和 Airflow 共用的存储约定与状态变更。
 
 流程：页面分片上传原始文件到对象存储 uploads/run-datasets/<id>/raw/<路径>.partNNNNNN
+（或指定 17 号机上的目录、HuggingFace 数据集）
 → ocsr-api 触发 Airflow `prepare_run_dataset`（dag_run_id = <id>）
 → plan：校验分片齐全，生成预签名下载地址
 → 17 号机上的处理 Pod（biopulse_pipelines.run_dataset）写出 /data/datasets/<id>/ 和 manifest
@@ -62,7 +63,11 @@ def plan(db, store, did: str) -> dict:
         conn.execute(update(run_datasets).where(run_datasets.c.dataset_id == did).values(
             status="processing", started_at=utcnow(), reason=None))
     conf: dict = {"dataset_id": did, "options": row["options"] or {}}
-    if row["source"] == "server":
+    if row["source"] == "hf":                  # 处理 Pod 自己从 HuggingFace（镜像）下载
+        o = row["options"] or {}
+        conf["hf"] = {"repo": row["source_path"], "revision": o.get("revision") or "main",
+                      "include": o.get("include") or []}
+    elif row["source"] == "server":
         conf["source_path"] = row["source_path"]
     else:
         have = uploaded_parts(store, did)
