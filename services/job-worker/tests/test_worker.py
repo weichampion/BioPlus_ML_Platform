@@ -169,3 +169,20 @@ def test_miner_builds_review_queue(rig):
 def test_selection_score():
     assert selection_score({"confidence": 0.2, "prediction": {"valid": False}}) == pytest.approx(0.7)
     assert selection_score({"confidence": 0.9, "prediction": {}, "review_reason": "audit"}) == pytest.approx(0.25)
+
+
+def test_pages_wait_for_an_inference_service_that_is_starting(rig):
+    """按需推理服务冷启动（C-40）：503 starting 不消耗重试次数，等它起来后页面照常完成"""
+    base = rig.worker.infer
+    left = {"n": 5}                                      # 多于 page_attempts（3）
+
+    async def starting_then_ok(**kw):
+        if left["n"] > 0:
+            left["n"] -= 1
+            raise PageError("model_unavailable", "inference service is starting", True, starting=0.01)
+        return await base(**kw)
+
+    rig.worker.infer = starting_then_ok
+    jid = submit(rig, pages=1)
+    assert asyncio.run(rig.worker.run_once())
+    assert left["n"] == 0 and job(rig, jid)["status"] == "succeeded"

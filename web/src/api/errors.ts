@@ -31,8 +31,10 @@ const MESSAGES: Record<string, string> = {
 
 export function describeError(err: unknown): string {
   if (err instanceof ApiError) {
-    const base = MESSAGES[err.code] ?? "请求失败";
-    const wait = err.retryAfter ? `（${err.retryAfter}s 后可重试）` : "";
+    // 按需启动的推理服务正在启动（C-40）：后端给的说明已经带了等待时间
+    const starting = err.details.starting === true && typeof err.details.reason === "string";
+    const base = starting ? (err.details.reason as string) : MESSAGES[err.code] ?? "请求失败";
+    const wait = err.retryAfter && !starting ? `（${err.retryAfter}s 后可重试）` : "";
     const rid = err.requestId ? ` · 请求号 ${err.requestId}` : "";
     return `${base}${wait}${rid}`;
   }

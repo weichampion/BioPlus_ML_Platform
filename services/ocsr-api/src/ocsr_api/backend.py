@@ -1,4 +1,5 @@
-"""推理后端：Triton gRPC（生产）、GPU/CPU 动态微批 ONNX Runtime（onnx-local）、真实 DECIMER-V2 OCSR 引擎与 Mock。
+"""推理后端：Triton gRPC（生产）、GPU/CPU 动态微批 ONNX Runtime（onnx-local）、按需启动的独立 ONNX 推理服务
+（remote，C-40）、真实 DECIMER-V2 OCSR 引擎与 Mock。
 
 FR-API-06：Triton / HTTP 调用复用持久连接池，禁止每请求建连。
 FR-SERVE-04：交互/批处理映射到优先级队列（1 = 交互最高，2 = 批处理）。
@@ -26,15 +27,19 @@ import numpy as np
 from biopulse_tasks import get_plugin
 from PIL import Image
 
+from .on_demand import ServiceGate, ServiceStarting
 from .routes_cache import EXTERNAL_VERSION
 
 log = logging.getLogger(__name__)
 
 
 class BackendError(RuntimeError):
-    def __init__(self, message: str, retryable: bool = True, timeout: bool = False, overloaded: bool = False):
+    def __init__(self, message: str, retryable: bool = True, timeout: bool = False, overloaded: bool = False,
+                 starting: bool = False, queued: bool = False):
         super().__init__(message)
         self.overloaded = overloaded          # 容量满（非故障）：返回 429，不计入熔断
+        self.starting = starting              # 按需服务正在启动（非故障）：返回 503 + Retry-After，不计入熔断
+        self.queued = queued                  # 启动在等显存
         self.retryable = retryable
         self.timeout = timeout
 
@@ -369,6 +374,78 @@ class OnnxLocalBackend:
         return self.repo.exists()
 
 
+NPZ = "application/x-npz"
+
+
+def pack(arrays: dict[str, np.ndarray]) -> bytes:
+    """推理服务的线上格式：numpy .npz，读取时不允许 pickle"""
+    buf = io.BytesIO()
+    np.savez(buf, **{k: np.asarray(v) for k, v in arrays.items()})
+    return buf.getvalue()
+
+
+def unpack(data: bytes) -> dict[str, np.ndarray]:
+    with np.load(io.BytesIO(data), allow_pickle=False) as z:
+        return {k: z[k] for k in z.files}
+
+
+class RemoteOnnxBackend:
+    """调用独立的推理服务（infer_server.py）。API 进程不碰 GPU；服务没起来时由 ServiceGate 叫醒它。"""
+
+    def __init__(self, url: str, gate_ctrl=None, *, client: httpx.AsyncClient | None = None) -> None:
+        self.client = client or httpx.AsyncClient(
+            base_url=url.rstrip("/"), timeout=30.0, trust_env=False,        # 集群内地址不走代理
+            limits=httpx.Limits(max_connections=128, max_keepalive_connections=32))
+        self.models: set[tuple[str, int]] = set()         # 当前路由用到的模型，服务每次启动后先加载
+        self.gate = ServiceGate(self.client, gate_ctrl, warm=self._warm)
+        self.stats: dict = {}
+
+    async def _warm(self) -> None:
+        r = await self.client.post("/v1/prewarm", json={"models": sorted(self.models)}, timeout=180.0)
+        r.raise_for_status()
+        if failed := r.json().get("failed"):
+            log.warning("prewarm failed for %s", failed)
+
+    def prewarm(self, cfg) -> None:
+        """路由变化时记下要用的模型；服务在运行就顺手加载，没运行就等它下次启动时加载"""
+        for release in (cfg.stable, cfg.canary):
+            for m in (release.models if release is not None else ()):
+                if int(m.version) != EXTERNAL_VERSION:
+                    self.models.add((m.name, int(m.version)))
+        if self.gate.up:
+            self.gate.up = False                          # 下一个请求先补加载新模型
+
+    async def infer(self, spec, triton_name, version, inputs, *, priority, timeout_s):
+        t0 = time.monotonic()
+        await self.gate.touch()
+        self.models.add((triton_name, int(version)))
+        try:
+            await self.gate.ensure(timeout_s - 0.2)
+        except ServiceStarting as exc:
+            raise BackendError("inference service is starting", starting=True, queued=exc.queued) from exc
+        left = max(0.05, timeout_s - (time.monotonic() - t0))
+        max_b = int(getattr(getattr(spec, "runtime", None), "max_batch", 64) or 64)
+        try:
+            r = await self.client.post(f"/v1/infer/{triton_name}/{int(version)}", content=pack(inputs), timeout=left,
+                                       headers={"Content-Type": NPZ, "X-Priority": priority,
+                                                "X-Timeout-Ms": str(int(left * 1000)), "X-Max-Batch": str(max_b)})
+        except httpx.TimeoutException as exc:
+            raise BackendError("inference service timeout", timeout=True) from exc
+        except httpx.TransportError as exc:               # 服务刚被缩容或重启
+            self.gate.down()
+            raise BackendError("inference service is starting", starting=True) from exc
+        if r.status_code == 504:
+            raise BackendError("inference service timeout", timeout=True)
+        if r.status_code == 404:
+            raise BackendError(r.text[:200], retryable=False)
+        if r.status_code != 200:
+            raise BackendError(f"inference service {r.status_code}: {r.text[:200]}")
+        return unpack(r.content)
+
+    async def ready(self) -> bool:
+        return True                                        # 服务按需启动，没运行不影响 API 就绪
+
+
 def _detect_molecule_boxes(det_tensor: np.ndarray, max_boxes: int = 12) -> np.ndarray:
     """在真实化学文档页 `[1, 3, H, W]`（归一化 `[-1, 1]`）上定位分子结构图候选区域。
 
@@ -429,7 +506,7 @@ def _detect_molecule_boxes(det_tensor: np.ndarray, max_boxes: int = 12) -> np.nd
 class DecimerHttpBackend:
     """对接集群内真实 DECIMER-V2 分子结构识别服务（K8s `ocsr-demo` / `decimer-ocsr`），消除 OCSR mock。"""
 
-    def __init__(self, url: str, max_concurrency: int = 8) -> None:
+    def __init__(self, url: str, max_concurrency: int = 8, ctrl=None) -> None:
         self.url = url.rstrip("/")
         limits = httpx.Limits(max_connections=max(32, max_concurrency * 4),
                               max_keepalive_connections=max(16, max_concurrency * 2))
@@ -438,6 +515,8 @@ class DecimerHttpBackend:
         self._sem = asyncio.Semaphore(max_concurrency)
         self._cache: dict[int, tuple[list[str], list[float]]] = {}
         self._next_handle = 1
+        self.gate = ServiceGate(self.client, ctrl)        # ctrl = None：常驻部署，只检查就绪
+        self.on_demand = ctrl is not None
 
     async def _predict_crop(self, chw: np.ndarray, timeout_s: float,
                             priority: str = "interactive") -> tuple[str, float]:
@@ -458,6 +537,11 @@ class DecimerHttpBackend:
                                        timeout=left)
         except httpx.TimeoutException as exc:
             raise BackendError("decimer ocsr timeout", timeout=True) from exc
+        except httpx.TransportError as exc:
+            if not self.on_demand:
+                raise BackendError(f"decimer ocsr error: {exc}") from exc
+            self.gate.down()
+            raise BackendError("decimer ocsr is starting", starting=True) from exc
         except httpx.HTTPError as exc:
             raise BackendError(f"decimer ocsr error: {exc}") from exc
         finally:
@@ -481,6 +565,14 @@ class DecimerHttpBackend:
             boxes = await asyncio.to_thread(_detect_molecule_boxes, inputs["image"])
             return {"boxes": boxes}
         if stage == "encoder":
+            if self.on_demand:
+                t0 = time.monotonic()
+                await self.gate.touch()
+                try:
+                    await self.gate.ensure(timeout_s - 0.2)
+                except ServiceStarting as exc:
+                    raise BackendError("decimer ocsr is starting", starting=True, queued=exc.queued) from exc
+                timeout_s -= time.monotonic() - t0
             batch = np.asarray(inputs["image"])
             preds = await asyncio.gather(
                 *(self._predict_crop(batch[i], timeout_s, priority) for i in range(batch.shape[0])))

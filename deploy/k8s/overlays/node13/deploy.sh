@@ -90,10 +90,16 @@ kubectl delete job -n bp-online db-migrate --ignore-not-found
 sed "s/__TAG__/$TAG/" "$OVERLAY/migrate-job.yaml" | kubectl apply -f -
 kubectl wait -n bp-online --for=condition=complete job/db-migrate --timeout=180s
 
+# 按需服务（C-40）的副本数由 ocsr-api 管：apply 前记下，apply 后还原，正在用的不会被清单里的 0 停掉
+declare -A KEEP
+for d in ocsr-infer decimer-ocsr; do
+  KEEP[$d]=$(kubectl get deploy -n bp-online "$d" -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 0)
+done
 kubectl kustomize "$OVERLAY" | sed "s/__TAG__/$TAG/" | kubectl apply -f -
+for d in ocsr-infer decimer-ocsr; do kubectl scale deploy -n bp-online "$d" --replicas="${KEEP[$d]:-0}"; done
 # ConfigMap 内容变化不会触发滚动：代码更新后显式重启引擎
 kubectl patch deploy -n bp-online decimer-ocsr --type merge -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"biopulse.ai/server-sha\":\"$(sha256sum deploy/decimer/server.py | cut -c1-12)\"}}}}}"
-for d in decimer-ocsr release-controller ocsr-api job-worker hard-example-miner web; do
+for d in decimer-ocsr ocsr-infer release-controller ocsr-api job-worker hard-example-miner web; do
   kubectl rollout status -n bp-online "deploy/$d" --timeout=360s
 done
 kubectl rollout status -n bp-orchestration deploy/airflow --timeout=400s

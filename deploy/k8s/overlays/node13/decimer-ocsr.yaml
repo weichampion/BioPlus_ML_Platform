@@ -1,6 +1,7 @@
 # DECIMER-V2 OCSR 引擎（代码 deploy/decimer/server.py，由 deploy.sh 生成 ConfigMap decimer-server）。
 # GPU 推理：镜像 deploy/docker/Dockerfile.decimer-gpu（只比原镜像多 CUDA 运行库），单进程约 0.4s/张（CPU 2 进程时 P50 约 1s）。
-# 显存：TF 上限 DECIMER_GPU_MEM_MB + 约 200MB CUDA 上下文 ≤ HAMi 配额 nvidia.com/gpumem；常驻，计入仲裁器的固定显存。
+# 显存：TF 上限 DECIMER_GPU_MEM_MB + 约 200MB CUDA 上下文 ≤ HAMi 配额 nvidia.com/gpumem。
+# 按需启动（C-40）：平时 0 副本，由 ocsr-api 申请仲裁器租约后扩到 1，空闲后缩回 0（见 ocsr-infer.yaml 开头）。
 # 回滚到 CPU：image 换回 192.168.1.17:30500/ocsr/backend@sha256:25a44b2f…，去掉 DECIMER_GPU_MEM_MB 和两个 nvidia.com 资源，DECIMER_WORKERS=2。
 apiVersion: apps/v1
 kind: Deployment
@@ -9,15 +10,15 @@ metadata:
   namespace: bp-online
   labels: {app: decimer-ocsr, biopulse.ai/tenant: platform, biopulse.ai/project: serving, biopulse.ai/workload: ocsr-engine}
 spec:
-  replicas: 1
+  replicas: 0
   strategy: {type: Recreate}
   selector: {matchLabels: {app: decimer-ocsr}}
   template:
     metadata:
-      labels: {app: decimer-ocsr, biopulse.ai/tenant: platform, biopulse.ai/project: serving,
-               biopulse.ai/run-id: static, biopulse.ai/workload: ocsr-engine}
+      labels: {app: decimer-ocsr, gpu-arbiter.io/holder: decimer-ocsr, biopulse.ai/tenant: platform,
+               biopulse.ai/project: serving, biopulse.ai/run-id: static, biopulse.ai/workload: ocsr-engine}
     spec:
-      priorityClassName: online-critical
+      priorityClassName: elastic-inference
       securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: decimer

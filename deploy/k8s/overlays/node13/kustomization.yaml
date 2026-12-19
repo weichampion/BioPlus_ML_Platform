@@ -5,6 +5,7 @@ resources:
   - ../../base
   - data
   - decimer-ocsr.yaml
+  - ocsr-infer.yaml
   - web-nginx.yaml
   - airflow.yaml
   - workspaces.yaml
@@ -31,7 +32,7 @@ patches:
     patch: |-
       - {op: replace, path: /spec/hard/requests.cpu, value: "12"}
       - {op: replace, path: /spec/hard/limits.cpu, value: "28"}
-      # 在线模型常驻 GPU：API×2 + DECIMER×1，留 1 个余量（HAMi 切片，显存由 gpumem 限制）
+      # 按需 GPU 服务（C-40）：推理 + DECIMER 各 1 个切片，留余量（显存由 gpumem 限制，API 不用 GPU）
       - {op: replace, path: /spec/hard/requests.nvidia.com~1gpu, value: "4"}
   # 开发环境（C-32）：GPU 个数只是切片数（每个至少 1GB，最多 6 个），显存总量由仲裁器控制
   - target: {kind: ResourceQuota, name: quota, namespace: bp-dev}
@@ -66,21 +67,19 @@ patches:
       kind: Deployment
       metadata: {name: ocsr-api, namespace: bp-online}
       spec:
-        # 显存常驻：滚动时先停一个再起一个，不临时多占一份
-        strategy: {rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}
         template:
           spec:
             containers:
               - name: api
-                image: biopulse/platform-gpu:__TAG__     # Dockerfile.platform-gpu
-                resources:
-                  limits: {nvidia.com/gpu: "1", nvidia.com/gpumem: "1100"}
                 env:
-                  - {name: ORT_GPU_MEM_MB, value: "400"}   # 每个会话；灰度期间同时有 stable 与 canary 两个
-                  - {name: INFERENCE_BACKEND, value: onnx-local}
-                  - {name: MODEL_REPOSITORY, value: /models}
-                  - {name: ORT_PROVIDERS, value: cuda}
+                  # API 只用 CPU，一直运行；GPU 推理在按需启动的 ocsr-infer / decimer-ocsr 里（C-40，ocsr-infer.yaml）
+                  - {name: NVIDIA_VISIBLE_DEVICES, value: void}
+                  - {name: INFERENCE_BACKEND, value: remote}
+                  - {name: INFER_URL, value: "http://ocsr-infer.bp-online:8090"}
+                  - {name: INFER_ON_DEMAND, value: "ocsr-infer:llm1:1100"}          # Deployment:节点:显存MB
                   - {name: OCSR_DECIMER_URL, value: "http://decimer-ocsr.bp-online:19000"}
+                  - {name: OCSR_DECIMER_ON_DEMAND, value: "decimer-ocsr:llm1:1400"}
+                  - {name: ON_DEMAND_IDLE_S, value: "600"}                           # 10 分钟没有请求就缩到 0
                   # 浏览器访问平台的地址；换入口（域名/端口）时必须同步修改，否则上传与图片预览失败
                   - {name: S3_PUBLIC_ENDPOINT, value: "http://192.168.1.13:5180"}
                   - {name: AIRFLOW_USERNAME, valueFrom: {secretKeyRef: {name: airflow-api, key: AIRFLOW_USERNAME}}}
@@ -100,10 +99,7 @@ patches:
                   # 正式运行（C-35）：代码快照、日志、结果由 17 号机上的 run-store 保存
                   - {name: RUNSTORE_URL, value: "http://run-store.bp-dev:8010"}
                   - {name: RUNSTORE_TOKEN, valueFrom: {secretKeyRef: {name: run-store, key: TOKEN, optional: true}}}
-                # 启动时要同步加载已发布模型，给足时间再做存活检查
                 startupProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 3, failureThreshold: 60}
-                volumeMounts: [{name: model-registry, mountPath: /models, readOnly: true}]
-            volumes: [{name: model-registry, persistentVolumeClaim: {claimName: model-registry}}]
   - target: {kind: Deployment, name: web, namespace: bp-online}
     patch: |-
       apiVersion: apps/v1
@@ -118,7 +114,7 @@ patches:
             volumes: [{name: nginx-conf, configMap: {name: web-nginx}}]
   - target: {kind: HorizontalPodAutoscaler, name: ocsr-api}
     patch: |-
-      - {op: replace, path: /spec/maxReplicas, value: 2}     # 每个副本占 1.1GB 显存，不自动扩
+      - {op: replace, path: /spec/maxReplicas, value: 2}     # 单节点 CPU 有限，不再多扩
   - target: {kind: Deployment, name: job-worker, namespace: bp-online}
     patch: |-
       apiVersion: apps/v1

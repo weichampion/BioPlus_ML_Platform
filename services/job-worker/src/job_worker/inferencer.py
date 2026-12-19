@@ -17,6 +17,7 @@ class PageError(Exception):
     code: str
     message: str
     retryable: bool
+    starting: float = 0.0           # > 0：按需推理服务正在启动（C-40），这么多秒后再试，不算失败次数
 
 
 class HttpPageInferencer:  # pragma: no cover - 需要运行中的 API
@@ -38,7 +39,9 @@ class HttpPageInferencer:  # pragma: no cover - 需要运行中的 API
             err = r.json()
         except ValueError:
             err = {"code": "internal_error", "message": r.text[:200], "retryable": True}
-        raise PageError(err.get("code", "internal_error"), err.get("message", ""), bool(err.get("retryable")))
+        starting = float(r.headers.get("retry-after") or 15) if (err.get("details") or {}).get("starting") else 0.0
+        raise PageError(err.get("code", "internal_error"), err.get("message", ""), bool(err.get("retryable")),
+                        starting)
 
 
 class LocalPageInferencer:
@@ -54,4 +57,5 @@ class LocalPageInferencer:
                                                 page_no=page_no, image_uri=image_uri)
             return body
         except ApiError as exc:
-            raise PageError(exc.code, exc.message, exc.retryable) from exc
+            starting = float(exc.retry_after or 15) if exc.details.get("starting") else 0.0
+            raise PageError(exc.code, exc.message, exc.retryable, starting) from exc

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass, field
 
 from biopulse_core.config import Settings, env_int
@@ -20,9 +21,17 @@ from sqlalchemy.engine import Engine
 
 from .airflow import make_airflow_client
 from .auth import Authenticator
-from .backend import DecimerHttpBackend, HybridBackend, MockBackend, OnnxLocalBackend, TritonGrpcBackend
+from .backend import (
+    DecimerHttpBackend,
+    HybridBackend,
+    MockBackend,
+    OnnxLocalBackend,
+    RemoteOnnxBackend,
+    TritonGrpcBackend,
+)
 from .cache import ResultCache
 from .idempotency import IdempotencyStore
+from .on_demand import OnDemand
 from .orchestrator import Orchestrator
 from .quota import QuotaService
 from .routes_cache import RouteCache
@@ -56,10 +65,24 @@ class AppState:
     gpu_sources: list = field(default_factory=list)   # 管理端 GPU 可见性数据源
     cluster_sources: list = field(default_factory=list)  # 管理端 K8s 集群资源总览数据源
     workspace_runtime: object | None = None   # 开发环境（C-32）；未配置 WORKSPACE_NAMESPACE 时为 None
+    on_demand_stops: list[threading.Event] = field(default_factory=list)   # 按需 GPU 服务的后台循环（C-40）
 
     def close(self) -> None:
+        for stop in self.on_demand_stops:
+            stop.set()
         self.routes.stop()
         self.publisher.close()
+
+
+def on_demand_from_env(var: str, redis_client) -> OnDemand | None:
+    """`<Deployment 名>:<节点>:<显存 MB>`，如 ocsr-infer:llm1:1100；不设 = 常驻部署，不管启停（C-40）"""
+    raw = os.environ.get(var, "").strip()
+    if not raw:
+        return None
+    name, node, mb = raw.split(":")
+    return OnDemand(name, namespace=os.environ.get("ON_DEMAND_NAMESPACE", "bp-online"), node=node,
+                    gpumem_mb=int(mb), arbiter_url=os.environ["GPU_ARBITER_URL"], redis=redis_client,
+                    idle_s=env_int("ON_DEMAND_IDLE_S", 600), priority=env_int("ON_DEMAND_PRIORITY", 6000))
 
 
 def build_state(settings: Settings, *, backend=None, engine=None, redis_client=None, start_background: bool = True,
@@ -73,16 +96,23 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
     for spec, _ in specs.list():          # 启动时加载插件（RDKit 等），避免首个请求承担导入开销
         get_plugin(spec.task_type)
     external_engines: dict[str, str] = {}
+    controllers: list[OnDemand | None] = []
     if backend is None:
         kind = os.environ.get("INFERENCE_BACKEND", "mock" if settings.mock_inference else "triton")
         decimer_url = os.environ.get("OCSR_DECIMER_URL", "").strip()
-        ocsr_be = (DecimerHttpBackend(decimer_url, max_concurrency=env_int("OCSR_DECIMER_CONCURRENCY", 8))
-                   if decimer_url else None)
+        decimer_ctrl = on_demand_from_env("OCSR_DECIMER_ON_DEMAND", redis_client) if decimer_url else None
+        ocsr_be = (DecimerHttpBackend(decimer_url, max_concurrency=env_int("OCSR_DECIMER_CONCURRENCY", 8),
+                                      ctrl=decimer_ctrl) if decimer_url else None)
         if ocsr_be is not None:
             external_engines["ocsr"] = "decimer-v2"
         if kind in ("onnx-local", "hybrid"):
             onnx_be = OnnxLocalBackend(os.environ.get("MODEL_REPOSITORY", "./.data/model_repository"))
             backend = HybridBackend(onnx_be, ocsr_be) if ocsr_be is not None else onnx_be
+        elif kind == "remote":                       # GPU 推理在独立服务里（C-40），API 只用 CPU
+            infer_ctrl = on_demand_from_env("INFER_ON_DEMAND", redis_client)
+            remote_be = RemoteOnnxBackend(os.environ["INFER_URL"], infer_ctrl)
+            controllers.append(infer_ctrl)
+            backend = HybridBackend(remote_be, ocsr_be) if ocsr_be is not None else remote_be
         elif kind == "decimer":
             if ocsr_be is None:
                 raise RuntimeError("OCSR_DECIMER_URL is required when INFERENCE_BACKEND=decimer")
@@ -92,6 +122,7 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
         else:
             triton_be = TritonGrpcBackend(settings.triton_url)
             backend = HybridBackend(triton_be, ocsr_be) if ocsr_be is not None else triton_be
+        controllers.append(decimer_ctrl)
     routes = RouteCache(redis_client, prepare=getattr(backend, "prewarm", None))
     if start_background:
         for spec, _ in specs.list():      # 启动时同步加载已发布模型：完成前不监听端口，readiness 不通过
@@ -116,4 +147,5 @@ def build_state(settings: Settings, *, backend=None, engine=None, redis_client=N
                     leases=leases, controller_client=controller_client,
                     airflow=make_airflow_client() if airflow is _UNSET else airflow,
                     scheduler=scheduler, preemptions=preemptions, gpu_sources=sources_from_env(),
-                    cluster_sources=cluster_sources_from_env(), workspace_runtime=runtime_from_env())
+                    cluster_sources=cluster_sources_from_env(), workspace_runtime=runtime_from_env(),
+                    on_demand_stops=[c.start() for c in controllers if c is not None and start_background])

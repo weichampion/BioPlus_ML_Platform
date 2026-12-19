@@ -303,6 +303,13 @@ class Orchestrator:
                 except TimeoutError as exc:
                     raise ApiError("inference_timeout", "inference deadline exceeded") from exc
                 except BackendError as exc:
+                    if exc.starting:                  # 按需 GPU 服务正在启动（C-40）：不算故障，不计入熔断
+                        wait = 30 if exc.queued else 15
+                        raise ApiError("model_unavailable", "inference service is starting", retry_after=wait,
+                                       details={"starting": True, "queued": exc.queued,
+                                                "reason": "推理服务正在启动（空闲时会自动停下以释放显存）"
+                                                          + ("，正在等待显存" if exc.queued else "")
+                                                          + f"，请约 {wait} 秒后重试"}) from exc
                     if exc.overloaded:
                         self.stats["shed_429"] += 1
                         raise ApiError("rate_limited", "inference engine at capacity", retry_after=1,

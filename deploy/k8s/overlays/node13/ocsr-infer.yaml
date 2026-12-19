@@ -1,0 +1,89 @@
+# 独立的 ONNX 推理服务（C-40）：从 ocsr-api 拆出来的 GPU 部分（代码 services/ocsr-api/src/ocsr_api/infer_server.py）。
+# 按需启动：平时 0 副本。ocsr-api 收到要用它的请求时，先向显存仲裁器申请外部租约（holder = ocsr-infer），
+# 拿到后扩到 1 副本；ON_DEMAND_IDLE_S 内没有请求就缩回 0 并释放租约（ocsr_api/on_demand.py）。
+# Pod 带 gpu-arbiter.io/holder 标签：仲裁器按租约记账，不算常驻显存。
+# deploy.sh 在 apply 前后保留当前副本数；手工 apply 会把它写回 0，下一个请求时再被拉起。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ocsr-infer
+  namespace: bp-online
+  labels: {app: ocsr-infer, biopulse.ai/tenant: platform, biopulse.ai/project: serving, biopulse.ai/workload: inference}
+spec:
+  replicas: 0
+  strategy: {type: Recreate}                    # 显存按租约申请，不能新旧两份同时在
+  selector: {matchLabels: {app: ocsr-infer}}
+  template:
+    metadata:
+      labels: {app: ocsr-infer, gpu-arbiter.io/holder: ocsr-infer, biopulse.ai/tenant: platform,
+               biopulse.ai/project: serving, biopulse.ai/run-id: static, biopulse.ai/workload: inference}
+    spec:
+      priorityClassName: elastic-inference
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: infer
+          image: biopulse/platform-gpu:__TAG__          # Dockerfile.platform-gpu（onnxruntime-gpu + CUDA 运行库）
+          command: ["uvicorn", "ocsr_api.infer_server:app", "--host", "0.0.0.0", "--port", "8090", "--no-access-log"]
+          ports: [{name: http, containerPort: 8090}]
+          env:
+            - {name: MODEL_REPOSITORY, value: /models}
+            - {name: ORT_PROVIDERS, value: cuda}
+            - {name: ORT_GPU_MEM_MB, value: "400"}     # 每个会话；灰度期间同时有 stable 与 canary 两个
+            - {name: HOME, value: /tmp}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          startupProbe: {httpGet: {path: /health, port: 8090}, periodSeconds: 1, failureThreshold: 120}
+          readinessProbe: {httpGet: {path: /health, port: 8090}, periodSeconds: 5, timeoutSeconds: 3}
+          resources:
+            requests: {cpu: "1", memory: 1Gi}
+            limits: {cpu: "4", memory: 3Gi, nvidia.com/gpu: "1", nvidia.com/gpumem: "1100"}
+          volumeMounts:
+            - {name: model-registry, mountPath: /models, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: model-registry, persistentVolumeClaim: {claimName: model-registry}}
+        - {name: tmp, emptyDir: {sizeLimit: 512Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ocsr-infer, namespace: bp-online}
+spec: {selector: {app: ocsr-infer}, ports: [{name: http, port: 8090, targetPort: 8090}]}
+---
+# ocsr-api 只能改这两个按需服务的副本数
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: ocsr-api-on-demand, namespace: bp-online}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [ocsr-infer, decimer-ocsr]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ocsr-api-on-demand, namespace: bp-online}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ocsr-api-on-demand}
+subjects: [{kind: ServiceAccount, name: ocsr-api, namespace: bp-online}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: ocsr-infer, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: ocsr-infer}}
+  policyTypes: [Ingress, Egress]
+  ingress: [{from: [{podSelector: {matchLabels: {app: ocsr-api}}}], ports: [{port: 8090}]}]
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: ocsr-api-to-infer, namespace: bp-online}
+spec:
+  podSelector: {matchLabels: {app: ocsr-api}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: ocsr-infer}}}]
+      ports: [{port: 8090}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: llm-serving}}}]
+      ports: [{port: 18000}]                     # 显存仲裁器：申请 / 续约 / 释放租约

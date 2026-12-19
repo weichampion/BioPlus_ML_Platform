@@ -61,6 +61,7 @@ class WorkerConfig:
     max_inflight_pages: int = 4
     page_attempts: int = 3
     retry_base_s: float = 0.5
+    start_wait_s: float = 300.0         # 按需推理服务冷启动最多等这么久（C-40）
     gpu_tokens: int = 8                 # 全局批处理并发上限（跨 worker）
     dpi: int = 200
     capacity: int = 8                   # 全局同时运行的异步任务数（调度槽位，SPEC §17.7 C-20）
@@ -284,7 +285,8 @@ class JobWorker:
             await asyncio.to_thread(self.store.put_bytes, "silver-pages", page_key, png)
         image_uri = self.store.uri("silver-pages", page_key)
         last: PageError | None = None
-        for attempt in range(self.cfg.page_attempts):
+        attempt, wait_until = 0, time.monotonic() + self.cfg.start_wait_s
+        while attempt < self.cfg.page_attempts:
             token = await self.tokens.acquire()
             try:
                 body = await self.infer(task=job["task_name"], image=png, tenant=job["tenant"], job_id=jid,
@@ -301,7 +303,11 @@ class JobWorker:
                     break
             finally:
                 await self.tokens.release_async(token)
+            if last.starting and time.monotonic() < wait_until:     # 推理服务在启动：等它，不算一次失败
+                await asyncio.sleep(min(last.starting, max(0.0, wait_until - time.monotonic())))
+                continue
             await asyncio.sleep(self.cfg.retry_base_s * (2 ** attempt))
+            attempt += 1
         await asyncio.to_thread(self._record_page, jid, page_no, "failed", None,
                                 f"{last.code}: {last.message}" if last else "unknown", self.cfg.page_attempts)
         await asyncio.to_thread(self.bus.publish, TOPIC_DLQ, f"{jid}:{page_no}",
