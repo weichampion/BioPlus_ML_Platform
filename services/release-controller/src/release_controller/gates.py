@@ -154,7 +154,8 @@ class K8sJobGateRunner(FileGateRunner):
                 "--task", rel["task_name"], "--taskspec-dir", self.taskspec_mount,
                 "--layers", ",".join(needed)]
         env = [c.V1EnvVar(name="TASKSPEC_DIR", value=self.taskspec_mount),
-               c.V1EnvVar(name="PYTHONUNBUFFERED", value="1")]
+               c.V1EnvVar(name="PYTHONUNBUFFERED", value="1"),
+               c.V1EnvVar(name="NVIDIA_VISIBLE_DEVICES", value="void")]  # 门禁不用 GPU，不让它绕过 HAMi 看到整卡
         env_from = [c.V1EnvFromSource(config_map_ref=c.V1ConfigMapEnvSource(name="biopulse-config")),
                     c.V1EnvFromSource(secret_ref=c.V1SecretEnvSource(name="biopulse-secrets"))]
         container = c.V1Container(

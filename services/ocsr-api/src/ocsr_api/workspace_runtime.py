@@ -174,6 +174,10 @@ class WorkspaceRuntime:
     def _pod(self, spec: dict, image: str, labels: dict, env: dict, data: list, container: dict) -> dict:
         res = {"cpu": str(spec["cpu"]), "memory": f"{spec['memory_gb']}Gi"}
         mounts = [*data, ("models", "/data/models", True, None), ("service", "/opt/notebook", True, None)]
+        if not spec.get("gpumem_mb"):
+            # 节点默认用 nvidia 运行时，CUDA / PyTorch 基础镜像自带 NVIDIA_VISIBLE_DEVICES=all：不要 GPU 的 Pod
+            # 不屏蔽就能绕过 HAMi 看到整张卡。放在最后，用户的 env 盖不掉；要 GPU 的由 HAMi 指定卡
+            env = {**env, "NVIDIA_VISIBLE_DEVICES": "void"}
         return {
             "metadata": {"labels": {"app": "code-run" if RUN_LABEL in labels else "workspace", **labels,
                                     "biopulse.ai/tenant": "shared-dev", "biopulse.ai/workload": "workspace"}},

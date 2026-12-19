@@ -35,7 +35,8 @@ SRC = base64.b64encode(Path(run_dataset.__file__).read_bytes()).decode()
 BOOT = ["python3", "-c", "import base64,sys;exec(compile(base64.b64decode(sys.argv.pop(1)),'run_dataset.py','exec'))"]
 
 DID = "{{ dag_run.conf['dataset_id'] }}"
-ENV = {"PYTHONUNBUFFERED": "1", "RD_ROOT": "/data/datasets", "RD_MODELS": "/data/models"}
+ENV = {"PYTHONUNBUFFERED": "1", "RD_ROOT": "/data/datasets", "RD_MODELS": "/data/models",
+       "NVIDIA_VISIBLE_DEVICES": "void"}        # 不用 GPU：节点默认 nvidia 运行时，不屏蔽会绕过 HAMi 看到整张卡
 HF_ENV = {"HF_ENDPOINT": os.environ.get("RUN_DATASET_HF_ENDPOINT", "https://hf-mirror.com")}
 DNS = k8s.V1PodDNSConfig(
     nameservers=[os.environ.get("RUN_DATASET_CLUSTER_DNS", "10.96.0.10"),

@@ -183,8 +183,10 @@ with DAG(
                                   op_kwargs={"stage": task_id, "args": args, "workload": workload},
                                   retries=COMMON["retries"], retry_delay=COMMON["retry_delay"],
                                   retry_exponential_backoff=True, max_retry_delay=COMMON["max_retry_delay"])
+        # 不要 GPU 的阶段屏蔽显卡（节点默认 nvidia 运行时，不屏蔽会绕过 HAMi）；要 GPU 的由 HAMi 指定卡
+        common = COMMON if gpu else {**COMMON, "env_vars": {**COMMON["env_vars"], "NVIDIA_VISIBLE_DEVICES": "void"}}
         return KubernetesPodOperator(task_id=task_id, name=task_id.replace("_", "-"), cmds=CLI, arguments=args,
-                                     labels={**LABELS, "biopulse.ai/workload": workload}, **COMMON,
+                                     labels={**LABELS, "biopulse.ai/workload": workload}, **common,
                                      **RESTRICTED, **(GPU_TRAIN if gpu else CPU))
 
     gpu_flag = (["--gpu", "none"] if EXECUTOR == "local" else

@@ -177,3 +177,22 @@ def test_huggingface_source(ds):
     assert r.status_code == 422
     r = api.client.post("/v1/run-datasets", headers=h, json={"name": "hf", "source": "hf", "source_path": "org/ds"})
     assert r.json()["version"] == 2 and r.json()["options"].get("revision") is None
+
+
+def test_cpu_pods_hide_gpu():
+    """不要 GPU 的 Pod 屏蔽显卡（镜像或用户 env 里的 NVIDIA_VISIBLE_DEVICES=all 盖不掉），要 GPU 的不动"""
+    import httpx as hx
+    from ocsr_api.workspace_runtime import WorkspaceRuntime
+    rt = WorkspaceRuntime("bp-dev", "http://arb", "node-b", "10.0.0.9",
+                          k8s=hx.Client(base_url="http://k8s", trust_env=False),
+                          arbiter=hx.Client(base_url="http://arb", trust_env=False))
+    run = {"run_id": "run-1", "cpu": 2, "memory_gb": 4, "gpumem_mb": 0, "max_hours": 1, "command": "python t.py",
+           "smoke_command": None, "image": "img", "workspace_id": None, "code": {},
+           "env": {"NVIDIA_VISIBLE_DEVICES": "all"}}
+
+    def visible(r):
+        env = rt.run_template(r)["spec"]["containers"][0]["env"]
+        return [e["value"] for e in env if e["name"] == "NVIDIA_VISIBLE_DEVICES"]
+
+    assert visible(run) == ["void"]
+    assert visible({**run, "gpumem_mb": 4096, "env": {}}) == []
