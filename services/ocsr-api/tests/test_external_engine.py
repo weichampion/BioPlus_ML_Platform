@@ -182,3 +182,14 @@ def test_decimer_server_http_contract():
         assert post(b"bad").status_code == 422
         # 空闲时即使估计耗时高于时限也必须放行，否则引擎会永久停在拒绝状态
         assert post(b"ok", **{"X-Timeout-Ms": "100"}).status_code == 200
+
+
+def test_api_ready_without_decimer():
+    """DECIMER 按需启动，没起来时 API 照样就绪"""
+    import asyncio
+
+    class Down(MockBackend):
+        async def ready(self):
+            return False
+
+    assert asyncio.run(HybridBackend(MockBackend(), Down()).ready()) is True

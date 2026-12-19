@@ -546,7 +546,5 @@ class HybridBackend:
         return await self.primary.infer(spec, triton_name, version, inputs, priority=priority, timeout_s=timeout_s)
 
     async def ready(self) -> bool:
-        p_ok = await self.primary.ready()
-        if self.ocsr_backend is None:
-            return p_ok
-        return p_ok and await self.ocsr_backend.ready()
+        # DECIMER 是按需启动的服务（没人用时为 0 副本）：它没起来只影响外部 OCSR 请求，不能让整个 API 不可用
+        return await self.primary.ready()
