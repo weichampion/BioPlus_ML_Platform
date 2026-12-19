@@ -111,6 +111,7 @@ class _Mirror:
 
             def do_GET(self):  # noqa: N802
                 me.hits.append(self.path)
+                assert self.headers["User-Agent"] == R.UA
                 base = f"http://127.0.0.1:{self.server.server_port}"
                 if self.path.startswith("/api/datasets/org/ds/tree/main"):
                     names = sorted(me.files)

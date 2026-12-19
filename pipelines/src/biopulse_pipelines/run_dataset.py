@@ -57,6 +57,7 @@ ID = re.compile(r"^rds-[a-z0-9]{6,40}$")
 HF_REPO = re.compile(r"^[A-Za-z0-9][\w.-]*(/[A-Za-z0-9][\w.-]*)?$")
 HF_CHUNK = 16 * 2**20                                    # 大文件按 16 MB 分段并行下载（镜像单连接只有几百 KB/s）
 HF_WORKERS = int(os.environ.get("HF_WORKERS", "8"))
+UA = "biopulse-run-dataset/1.0"
 
 try:                                                     # 可选：校验图片
     from PIL import Image
@@ -131,7 +132,7 @@ def hf_open(url: str, headers: dict | None = None, timeout: int = 60):
         cur = url
         try:
             for _ in range(6):                           # 跟随跳转
-                h = dict(headers or {})
+                h = {"User-Agent": UA, **(headers or {})}    # 镜像的 Cloudflare 拒绝 Python 默认 UA（error 1010）
                 if os.environ.get("HF_TOKEN") and urllib.parse.urlsplit(cur).netloc == host:
                     h["Authorization"] = f"Bearer {os.environ['HF_TOKEN']}"
                 if urllib.parse.urlsplit(cur).scheme not in ("http", "https"):
@@ -154,13 +155,13 @@ def hf_open(url: str, headers: dict | None = None, timeout: int = 60):
                 raise SystemExit(f"HuggingFace 上找不到：{url.split('?')[0]}") from e
             if e.code not in (403, 408, 429) and e.code < 500 or attempt == 7:
                 raise SystemExit(f"下载失败（HTTP {e.code}）：{url.split('?')[0]}") from e
-            wait = int(e.headers.get("Retry-After") or 0) or min(60, 2 ** attempt)
+            wait, why = int(e.headers.get("Retry-After") or 0) or min(60, 2 ** attempt), f"HTTP {e.code}"
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             if attempt == 7:
                 raise SystemExit(f"连不上 HuggingFace（{e}）：检查 17 号机能否访问 "
                                  f"{os.environ.get('HF_ENDPOINT', 'https://hf-mirror.com')}") from e
-            wait = min(60, 2 ** attempt)
-        log(f"稍后重试（{wait} 秒）：{url.split('?')[0]}")
+            wait, why = min(60, 2 ** attempt), str(e)[:80]
+        log(f"稍后重试（{why}，{wait} 秒后）：{url.split('?')[0]}")
         time.sleep(wait)
     raise AssertionError("unreachable")
 
