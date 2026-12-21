@@ -3673,7 +3673,9 @@ paths:
       tags:
       - code-runs
       summary: Save Model
-      description: 把这次运行的模型存入模型库；path 不填则自动识别。同名的版本号递增。
+      description: '把这次运行的模型存入模型库；path 不填则自动识别。同名的版本号递增；
+
+  这次运行已经把同一位置存成过这个名字时不再新建版本，返回已有的（existing=true）。'
       operationId: save_model_v1_code_runs__run_id__model_post
       parameters:
       - name: run_id

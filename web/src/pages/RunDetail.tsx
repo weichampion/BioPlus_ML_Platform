@@ -118,7 +118,7 @@ export default function RunDetail() {
               : <Table size="small" pagination={false} rowKey="k" showHeader={false} dataSource={topMetrics(last, 100).map(([k, v]) => ({ k, v }))}
                 columns={[{ dataIndex: "k" }, { dataIndex: "v", align: "right", render: (v: number) => <b>{fmtNum(v)}</b> }]} />}
           </Card>
-          {!active && (!!r.saved_models.length || !!r.found_model || (!!r.files.length && !r.used_model)) && <Card title="模型" style={{ marginBottom: 16 }} extra={<SaveModel run={r} found={r.found_model} onSaved={() => { void q.refetch(); void qc.invalidateQueries({ queryKey: ["trained-models"] }); }} />}>
+          {!active && (!!r.saved_models.length || !!r.found_model || (!!r.files.length && !r.used_model)) && <Card title="模型" style={{ marginBottom: 16 }} extra={!r.saved_models.length && <SaveModel run={r} found={r.found_model} onSaved={() => { void q.refetch(); void qc.invalidateQueries({ queryKey: ["trained-models"] }); }} />}>
             {r.saved_models.map((m) => { const full = models.data?.items.find((x) => x.model_id === m.model_id);
               return <div key={m.model_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}><Link to="/models?tab=trained">{modelLabel(m)}</Link>
                 {full && <InferRun model={full} button={<Button type="primary" size="small">推理</Button>} />}</div>; })}

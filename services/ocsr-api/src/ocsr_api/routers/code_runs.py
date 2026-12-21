@@ -244,11 +244,21 @@ def _sync(st: AppState, run: dict) -> tuple[dict, dict | None]:
 
 
 def _save_model(st: AppState, run: dict, name: str, path: str | None, actor: str) -> dict:
-    """先占版本号再存文件；同名的同时保存时，版本号冲突就往后顺延。"""
+    """先占版本号再存文件；同名的同时保存时，版本号冲突就往后顺延。
+    同一次运行、同名、同一位置已经存过就直接返回那个版本：运行结束后结果文件不会再变，再存只是重复的一份。"""
     mid, ver = f"mdl-{secrets.token_hex(4)}", 0
     for _ in range(5):
         try:
             with st.engine.begin() as conn:
+                for old in conn.execute(select(trained_models).where(
+                        trained_models.c.run_id == run["run_id"], trained_models.c.name == name,
+                        trained_models.c.deleted_at.is_(None))).mappings():
+                    if not old["info"]:
+                        raise ApiError("conflict", "model is being saved",
+                                       details={"reason": "这个模型正在保存，请稍后刷新"})
+                    if path is None or path == old["info"].get("source_path"):
+                        return {"model_id": old["model_id"], "name": name, "version": old["version"],
+                                "existing": True}
                 ver = (conn.execute(select(func.max(trained_models.c.version)).where(
                     trained_models.c.name == name)).scalar() or 0) + 1
                 conn.execute(insert(trained_models).values(
@@ -270,7 +280,7 @@ def _save_model(st: AppState, run: dict, name: str, path: str | None, actor: str
         conn.execute(update(trained_models).where(trained_models.c.model_id == mid).values(info=info))
         write_audit(conn, actor=actor, tenant=run["tenant"], action="trained_model.create", resource=mid,
                     detail={"name": name, "version": ver, "run": run["run_id"], "sha256": info["sha256"]})
-    return {"model_id": mid, "name": name, "version": ver}
+    return {"model_id": mid, "name": name, "version": ver, "existing": False}
 
 
 def _auto_save(st: AppState, run: dict) -> None:
@@ -557,7 +567,8 @@ def _stream(st: AppState, url: str, params: dict, name: str) -> StreamingRespons
 @router.post("/v1/code-runs/{run_id}/model", status_code=201)
 def save_model(run_id: str, body: SaveModelBody, p: Principal = Depends(principal),
                st: AppState = Depends(get_state)):
-    """把这次运行的模型存入模型库；path 不填则自动识别。同名的版本号递增。"""
+    """把这次运行的模型存入模型库；path 不填则自动识别。同名的版本号递增；
+    这次运行已经把同一位置存成过这个名字时不再新建版本，返回已有的（existing=true）。"""
     require(p, *USERS)
     run, _ = _sync(st, _run(st, run_id))
     if run["status"] in ACTIVE:

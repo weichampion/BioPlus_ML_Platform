@@ -306,7 +306,11 @@ export function SaveModel({ run, found, onSaved }: { run: CodeRun; found: string
   async function submit() {
     const v = await form.validateFields();
     setBusy(true);
-    try { await api.POST("/v1/code-runs/{run_id}/model", { params: { path: { run_id: run.run_id } }, body: { name: v.name, path: v.path } }); message.success("已存入模型库"); setOpen(false); onSaved(); }
+    try {
+      const m = (await api.POST("/v1/code-runs/{run_id}/model", { params: { path: { run_id: run.run_id } }, body: { name: v.name, path: v.path } })).data as { name: string; version: number; existing?: boolean };
+      if (m.existing) message.info(`这个模型已经存过了：${modelLabel(m)}，没有重复保存`); else message.success(`已存入模型库：${modelLabel(m)}`);
+      setOpen(false); onSaved();
+    }
     catch (e) { message.error(workspaceError(e), 8); } finally { setBusy(false); }
   }
   return (

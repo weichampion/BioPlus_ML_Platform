@@ -46,6 +46,10 @@ def test_train_save_and_infer(rig, monkeypatch):  # noqa: F811
     assert (files / "model.pt").stat().st_nlink == 2                                        # 硬链接，不多占空间
     api.client.get(f"/v1/code-runs/{rid}", headers=h)
     assert len(api.client.get("/v1/trained-models", headers=h).json()["items"]) == 1         # 不会重复保存
+    for body in ({"name": "demo"}, {"name": "demo", "path": "out/best"}):     # 自动存过后再点“存入模型库”
+        r = api.client.post(f"/v1/code-runs/{rid}/model", headers=h, json=body).json()
+        assert (r["model_id"], r["version"], r["existing"]) == (m["model_id"], 1, True)
+    assert len(api.client.get("/v1/trained-models", headers=h).json()["items"]) == 1
 
     inp = api.client.post("/v1/run-inputs", headers=h, params={"filename": "数据 1.csv"}, content=b"IN").json()
     r = api.client.post("/v1/code-runs", headers=h, json={"name": "推理", "from_run": rid, "model_id": m["model_id"],
@@ -90,14 +94,19 @@ def test_train_save_and_infer(rig, monkeypatch):  # noqa: F811
 
 def test_manual_save_and_no_model_found(rig):  # noqa: F811
     api, cl, h, _, _, tmp, _ = rig
-    rid, got, _ = train(api, cl, h, tmp, {"train.py": "open('a.txt','w').write('x')\n"}, model_name="none")
+    rid, got, _ = train(api, cl, h, tmp, {"train.py": "open('a.txt','w').write('x'); open('b.txt','w').write('y')\n"},
+                        model_name="none")
     assert got["status"] == "succeeded" and got["saved_models"] == []
     reason = api.client.get(f"/v1/code-runs/{rid}", headers=h).json()["reason"]
     assert "没有自动存入模型库" in reason and "没有找到模型" in reason
 
     def save(**kw):
         return api.client.post(f"/v1/code-runs/{rid}/model", headers=h, json={"name": "手动", **kw})
-    assert save(path="a.txt").json()["version"] == 1 and save(path="a.txt").json()["version"] == 2
+    first = save(path="a.txt").json()
+    assert first["version"] == 1 and not first["existing"]
+    again = save(path="a.txt")                                   # 同一次运行、同名、同一位置：不再多存一份
+    assert again.json() == {**first, "existing": True}
+    assert save(path="b.txt").json()["version"] == 2             # 换了位置是另一个模型
     for bad in ("../../manifest.json", "nope"):
         assert save(path=bad).status_code == 422
     assert save(name="../x", path="a.txt").status_code == 422 and save(name=".x", path="a.txt").status_code == 422

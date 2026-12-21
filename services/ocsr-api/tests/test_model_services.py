@@ -165,7 +165,7 @@ def test_change_model_keeps_address_and_key(served):
     sid, lease = d["service_id"], cl.leases[-1]
     assert lease["holder"] == sid and lease["preemptible"] is False
     assert one(api, h)["state"] == "queued"
-    v2 = api.client.post(f"/v1/code-runs/{rid}/model", headers=h, json={"name": "demo"}).json()
+    v2 = api.client.post(f"/v1/code-runs/{rid}/model", headers=h, json={"name": "demo-b"}).json()
     body = {"model_id": v2["model_id"], "command": "python3 serve.py", "port": 9001, "health": "", "gpumem_mb": 2048}
     other = api.token(roles=["ml-engineer"], sub="wang")
     assert api.client.patch(f"/v1/model-services/{sid}", headers=other, json=body).status_code == 403
@@ -173,10 +173,10 @@ def test_change_model_keeps_address_and_key(served):
     r = api.client.patch(f"/v1/model-services/{sid}", headers=h, json=body)
     assert r.status_code == 200 and lease["state"] == "ENDED"
     tpl = cl.leases[-1]["pod_template"]
-    assert run_env(tpl)["MODEL_DIR"] == "/data/trained/demo/v2" and cl.svcs[sid]["spec"]["ports"][0]["port"] == 9001
+    assert run_env(tpl)["MODEL_DIR"] == "/data/trained/demo-b/v1" and cl.svcs[sid]["spec"]["ports"][0]["port"] == 9001
     assert tpl["spec"]["containers"][0]["readinessProbe"]["tcpSocket"] == {"port": 9001}
     assert len(os.listdir(tmp / "runs")) == len(stores)                                      # 旧的副本已清理
-    assert one(api, h)["model_version"] == 2
+    assert (one(api, h)["model_name"], one(api, h)["model_version"]) == ("demo-b", 1)
     pod_of(cl)
     r = api.client.post("/v1/serve/digit/p", headers={"X-API-Key": d["api_key"]}, content=b"1")
     assert r.status_code == 201 and seen[-1].url.port == 9001
